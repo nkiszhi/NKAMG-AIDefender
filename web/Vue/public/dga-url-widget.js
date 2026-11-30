@@ -1,12 +1,14 @@
 (() => {
   if (window.__nkamgDgaUrlWidget) return
   window.__nkamgDgaUrlWidget = true
+  let dgaSubmitted = false
 
   const syncCatalogVisibility = () => {
     const urlTab = document.querySelector('#tool-tab-url')
     const catalog = document.querySelector('.models-collapse')
     if (!urlTab || !catalog) return false
-    if (urlTab.getAttribute('aria-selected') === 'true') {
+    const isUrlSelected = urlTab.getAttribute('aria-selected') === 'true'
+    if (isUrlSelected && dgaSubmitted) {
       catalog.style.setProperty('display', 'none', 'important')
     } else {
       catalog.style.removeProperty('display')
@@ -16,6 +18,7 @@
 
   const attach = () => {
     syncCatalogVisibility()
+    document.querySelector('#tool-tab-url .tab-status')?.remove()
     let panel = document.querySelector('.url-panel-content')
     if (panel?.dataset.dgaReady === 'true') return true
 
@@ -61,7 +64,10 @@
     const urlTab = document.querySelector('#tool-tab-url')
     const tabs = [...document.querySelectorAll('#tool-tab-file, #tool-tab-url, #tool-tab-search')]
     for (const tab of tabs) {
-      tab.addEventListener('click', () => window.requestAnimationFrame(syncCatalogVisibility))
+      tab.addEventListener('click', () => {
+        if (tab.id !== 'tool-tab-url') dgaSubmitted = false
+        window.requestAnimationFrame(syncCatalogVisibility)
+      })
     }
     if (urlTab) {
       const observer = new MutationObserver(syncCatalogVisibility)
@@ -80,6 +86,8 @@
 
       button.disabled = true
       input.disabled = true
+      dgaSubmitted = true
+      syncCatalogVisibility()
       output.replaceChildren()
       let seconds = 0
       status.textContent = '请求已提交，正在排队或检测；请保持当前页面打开（0 秒）'
@@ -121,43 +129,101 @@
   function renderResult(container, data) {
     const verdict = Number(data.verdict)
     const label = verdict === 0 ? '安全' : verdict === 1 ? '恶意' : verdict === 2 ? '可疑' : ''
+    const state = verdict === 0 ? 'safe' : verdict === 1 ? 'malicious' : 'suspicious'
     if (!label || !Array.isArray(data.models) || data.models.length !== 10) {
       throw new Error('DGA检测结果不完整，请稍后重试')
     }
-    const card = document.createElement('div')
-    const state = verdict === 0 ? 'safe' : verdict === 1 ? 'malicious' : 'suspicious'
-    card.className = `dga-url-widget-result is-${state}`
+
+    const hero = document.createElement('section')
+    hero.className = `dga-url-widget-result is-${state}`
+    hero.setAttribute('aria-label', `检测结果：${label}`)
     const icon = document.createElement('span')
     icon.className = 'dga-url-widget-icon'
     icon.setAttribute('aria-hidden', 'true')
     icon.textContent = verdict === 0 ? '✓' : verdict === 1 ? '!' : '?'
-    const text = document.createElement('div')
-    text.className = 'dga-url-widget-result-text'
-    const title = document.createElement('strong')
-    title.textContent = `${label} · ${data.hostname || ''}`
-    const timing = document.createElement('span')
-    timing.textContent = `排队 ${formatDuration(data.queue_wait_ms)} · 推理 ${formatDuration(data.duration_ms)} · 模型 ${data.model_version || '—'}`
-    text.append(title, timing)
-    card.append(icon, text)
-    container.append(card)
 
-    const details = document.createElement('details')
-    details.className = 'dga-url-widget-models'
-    const summary = document.createElement('summary')
-    summary.textContent = '查看十个模型的分析结果'
-    details.append(summary)
-    for (const model of data.models) {
-      const row = document.createElement('div')
-      row.className = 'dga-url-widget-model-row'
-      const name = document.createElement('span')
-      name.textContent = String(model.name || '模型')
-      const result = document.createElement('span')
-      const modelVerdict = Number(model.verdict)
-      result.textContent = modelVerdict === 0 ? '安全' : modelVerdict === 1 ? '恶意' : modelVerdict === 2 ? '可疑' : '未知'
-      row.append(name, result)
-      details.append(row)
+    const summary = document.createElement('div')
+    summary.className = 'dga-url-widget-result-summary'
+    const eyebrow = document.createElement('span')
+    eyebrow.className = 'dga-url-widget-result-eyebrow'
+    eyebrow.textContent = verdict === 0 ? 'DOMAIN CHECK COMPLETE' : verdict === 1 ? 'MALICIOUS DOMAIN DETECTED' : 'REVIEW RECOMMENDED'
+    const title = document.createElement('strong')
+    title.textContent = label
+    const domain = document.createElement('span')
+    domain.className = 'dga-url-widget-domain'
+    domain.textContent = String(data.hostname || '')
+    const explanation = document.createElement('span')
+    explanation.className = 'dga-url-widget-explanation'
+    explanation.textContent = verdict === 0
+      ? '当前模型未识别出明显的 DGA 特征'
+      : verdict === 1 ? '模型判断该域名具有恶意或 DGA 特征' : '模型证据不足或结果存在分歧，建议进一步核查'
+    summary.append(eyebrow, title, domain, explanation)
+
+    const metrics = document.createElement('div')
+    metrics.className = 'dga-url-widget-metrics'
+    for (const [name, value] of [
+      ['排队等待', formatDuration(data.queue_wait_ms)],
+      ['模型推理', formatDuration(data.duration_ms)],
+      ['模型版本', String(data.model_version || '—')]
+    ]) {
+      const metric = document.createElement('div')
+      metric.className = 'dga-url-widget-metric'
+      const key = document.createElement('span')
+      key.textContent = name
+      const val = document.createElement('strong')
+      val.textContent = value
+      metric.append(key, val)
+      metrics.append(metric)
     }
-    container.append(details)
+    hero.append(icon, summary, metrics)
+    container.append(hero)
+
+    const modelsSection = document.createElement('section')
+    modelsSection.className = 'dga-url-widget-models'
+    const heading = document.createElement('div')
+    heading.className = 'dga-url-widget-models-heading'
+    const headingTitle = document.createElement('strong')
+    headingTitle.textContent = '十模型分析结果'
+    const count = document.createElement('span')
+    count.textContent = '10 / 10 已完成'
+    heading.append(headingTitle, count)
+    const grid = document.createElement('div')
+    grid.className = 'dga-url-widget-model-grid'
+
+    for (const [index, model] of data.models.entries()) {
+      const modelVerdict = Number(model.verdict)
+      const modelState = modelVerdict === 0 ? 'safe' : modelVerdict === 1 ? 'malicious' : modelVerdict === 2 ? 'suspicious' : 'unknown'
+      const modelLabel = modelVerdict === 0 ? '安全' : modelVerdict === 1 ? '恶意' : modelVerdict === 2 ? '可疑' : '未知'
+      const card = document.createElement('article')
+      card.className = `dga-url-widget-model-card is-${modelState}`
+      const top = document.createElement('div')
+      top.className = 'dga-url-widget-model-top'
+      const name = document.createElement('strong')
+      name.textContent = String(model.name || `模型 ${index + 1}`)
+      const result = document.createElement('span')
+      result.className = 'dga-url-widget-model-verdict'
+      result.textContent = modelLabel
+      top.append(name, result)
+      const stats = document.createElement('div')
+      stats.className = 'dga-url-widget-model-stats'
+      for (const [keyName, raw] of [['模型分数', model.score], ['p-value', model.p_value]]) {
+        const item = document.createElement('span')
+        const key = document.createElement('small')
+        key.textContent = keyName
+        const val = document.createElement('b')
+        const number = Number(raw)
+        val.textContent = Number.isFinite(number) ? number.toFixed(4) : '—'
+        item.append(key, val)
+        stats.append(item)
+      }
+      card.append(top, stats)
+      grid.append(card)
+    }
+    const note = document.createElement('p')
+    note.className = 'dga-url-widget-model-note'
+    note.textContent = '模型分数与 p-value 用于展示各模型输出，不代表经过校准的恶意概率。'
+    modelsSection.append(heading, grid, note)
+    container.append(modelsSection)
   }
 
   function formatDuration(value) {
