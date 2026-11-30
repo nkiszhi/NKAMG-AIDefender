@@ -146,9 +146,9 @@
     summary.className = 'dga-url-widget-result-summary'
     const eyebrow = document.createElement('span')
     eyebrow.className = 'dga-url-widget-result-eyebrow'
-    eyebrow.textContent = verdict === 0 ? 'DOMAIN CHECK COMPLETE' : verdict === 1 ? 'MALICIOUS DOMAIN DETECTED' : 'REVIEW RECOMMENDED'
+    eyebrow.textContent = 'DGA · 10 MODEL ENSEMBLE'
     const title = document.createElement('strong')
-    title.textContent = label
+    title.textContent = `十模型综合判定 · ${label}`
     const domain = document.createElement('span')
     domain.className = 'dga-url-widget-domain'
     domain.textContent = String(data.hostname || '')
@@ -183,7 +183,7 @@
     const heading = document.createElement('div')
     heading.className = 'dga-url-widget-models-heading'
     const headingTitle = document.createElement('strong')
-    headingTitle.textContent = '十模型分析结果'
+    headingTitle.textContent = '十个模型的独立输出'
     const count = document.createElement('span')
     count.textContent = '10 / 10 已完成'
     heading.append(headingTitle, count)
