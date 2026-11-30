@@ -13,6 +13,11 @@
         </div>
       </div>
       <div class="header-tools">
+        <form class="hash-search" @submit.prevent="searchSample">
+          <el-icon aria-hidden="true"><Search /></el-icon>
+          <input v-model.trim="hashQuery" type="search" maxlength="64" spellcheck="false" placeholder="输入64位SHA256查询" aria-label="SHA256精确查询" />
+          <button type="submit" :disabled="searching || !hashQuery">{{ searching ? '查询中' : '查询' }}</button>
+        </form>
         <div class="status-tags">
         <span class="service-status" :class="modelService.dispatch_paused || modelService.ready_workers < modelService.total_workers ? 'is-warning' : modelService.ready ? 'is-ready' : modelService.connected ? 'is-warning' : 'is-offline'">
           <i></i>
@@ -23,15 +28,7 @@
     </section>
 
     <section class="workbench">
-      <nav class="analysis-tabs" aria-label="检测类型">
-        <button v-for="tab in analysisTabs" :key="tab.id" type="button"
-          :class="['analysis-tab', { 'is-active': activeTool === tab.id }]"
-          :aria-pressed="activeTool === tab.id" :disabled="dgaLoading" @click="activeTool = tab.id">
-          <span>{{ tab.id.toUpperCase() }}</span><small>{{ tab.label }}</small>
-        </button>
-      </nav>
-
-      <div v-if="activeTool === 'file'" class="upload-zone" @drop="handleDrop" @dragover.prevent>
+      <div class="upload-zone" @drop="handleDrop" @dragover.prevent>
         <input ref="fileInput" class="hidden-input" type="file" @change="handleFileChange" />
         <div class="upload-orbit" aria-hidden="true"><el-icon class="upload-icon"><UploadFilled /></el-icon></div>
         <div class="eyebrow">STATIC FILE ANALYSIS</div>
@@ -47,38 +44,6 @@
           <p v-if="detectionFailure.code">错误码：{{ detectionFailure.code }}</p>
           <p>未取得最终联合判定。{{ detectionFailure.retryable === false ? '请勿重复上传此样本；如需复测，请联系管理员。' : '请先检查服务状态。' }}</p>
         </el-alert>
-      </div>
-
-      <form v-else-if="activeTool === 'url'" class="url-zone" @submit.prevent="submitDga">
-        <div class="url-orbit" aria-hidden="true">◎</div>
-        <div class="eyebrow">DOMAIN / DGA ANALYSIS</div>
-        <h2 class="upload-title">检测 URL 域名风险</h2>
-        <p class="upload-subtitle">分析 URL 中的域名特征，不会访问网站或跟随跳转。</p>
-        <div class="url-input-row">
-          <input v-model="dgaInput" type="text" maxlength="2048" autocomplete="url"
-            placeholder="输入域名或 URL，例如 https://example.com/path"
-            aria-label="输入要检测的域名或URL" :disabled="dgaLoading" />
-          <el-button type="primary" native-type="submit" :loading="dgaLoading"
-            :disabled="dgaLoading || !dgaInput.trim()">{{ dgaLoading ? '检测中' : '检测 URL' }}</el-button>
-        </div>
-        <div v-if="dgaLoading" class="upload-progress" role="status" aria-live="polite">
-          <span class="pulse-dot"></span>请求已提交，正在排队或检测；请保持当前页面打开（{{ dgaWaitSeconds }} 秒）
-        </div>
-        <el-alert v-if="dgaError" type="error" :closable="false" show-icon title="检测未完成" role="alert">
-          <p>{{ dgaError }}</p>
-        </el-alert>
-      </form>
-
-      <div v-else class="search-zone">
-        <div class="url-orbit search-orbit" aria-hidden="true"><el-icon><Search /></el-icon></div>
-        <div class="eyebrow">SHA256 LOOKUP</div>
-        <h2 class="upload-title">查询样本库</h2>
-        <p class="upload-subtitle">SHA256 精确查询已有样本与检测记录。</p>
-        <form class="hash-search search-form" @submit.prevent="searchSample">
-          <el-icon aria-hidden="true"><Search /></el-icon>
-          <input v-model.trim="hashQuery" type="search" maxlength="64" spellcheck="false" placeholder="输入64位SHA256查询" aria-label="SHA256精确查询" />
-          <button type="submit" :disabled="searching || !hashQuery">{{ searching ? '查询中' : '查询' }}</button>
-        </form>
       </div>
 
       <el-collapse v-model="modelsOpen" class="models-collapse">
@@ -157,57 +122,6 @@
             <div class="collapse-title"><span class="collapse-title-mark">03</span><span>检测统计</span><small>检测记录与结果分布</small></div>
           </template>
           <DetectionStats ref="detectionStatsPanel" :api="apiService" :base-url="apiBaseUrl" />
-        </el-collapse-item>
-      </el-collapse>
-    </section>
-
-    <section v-if="dgaResult" class="results dga-results" aria-live="polite">
-      <div class="dga-verdict" :class="`is-${dgaResult.label}`" role="status">
-        <svg v-if="dgaResult.verdict === 0" class="dga-icon" viewBox="0 0 48 48" aria-hidden="true">
-          <path d="M24 3 6.5 9.5v12.1c0 10.1 7.1 18.8 17.5 23.4 10.4-4.6 17.5-13.3 17.5-23.4V9.5L24 3Z" fill="currentColor" opacity=".2" />
-          <path d="M24 3 6.5 9.5v12.1c0 10.1 7.1 18.8 17.5 23.4 10.4-4.6 17.5-13.3 17.5-23.4V9.5L24 3Z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" />
-          <path d="m15.5 24 5.7 5.7 11.4-12" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-        <svg v-else-if="dgaResult.verdict === 1" class="dga-icon" viewBox="0 0 48 48" aria-hidden="true">
-          <path d="M24 4 45 42H3L24 4Z" fill="currentColor" opacity=".18" />
-          <path d="M24 4 45 42H3L24 4Z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" />
-          <path d="M24 17v12" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" />
-          <circle cx="24" cy="35" r="1.8" fill="currentColor" />
-        </svg>
-        <svg v-else class="dga-icon" viewBox="0 0 48 48" aria-hidden="true">
-          <path d="M24 3 6.5 9.5v12.1c0 10.1 7.1 18.8 17.5 23.4 10.4-4.6 17.5-13.3 17.5-23.4V9.5L24 3Z" fill="currentColor" opacity=".2" />
-          <path d="M24 3 6.5 9.5v12.1c0 10.1 7.1 18.8 17.5 23.4 10.4-4.6 17.5-13.3 17.5-23.4V9.5L24 3Z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" />
-          <path d="M18.5 18.5a5.7 5.7 0 1 1 9.4 4.3c-2.3 2-3.9 2.6-3.9 5.2" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
-          <circle cx="24" cy="34" r="1.8" fill="currentColor" />
-        </svg>
-        <div>
-          <span>{{ dgaVerdictTitle(dgaResult.verdict) }}</span>
-          <strong>{{ dgaResult.hostname }}</strong>
-        </div>
-      </div>
-      <p class="dga-scope-note">这是基于域名特征的 DGA 风险判断，不代表网站内容、跳转或完整 URL 安全性。</p>
-      <el-descriptions :column="1" border>
-        <el-descriptions-item label="输入域名">{{ dgaResult.hostname }}</el-descriptions-item>
-        <el-descriptions-item label="分析注册域名">{{ dgaResult.feature_domain }}</el-descriptions-item>
-        <el-descriptions-item label="排队等待">{{ formatDuration(dgaResult.queue_wait_ms) }}</el-descriptions-item>
-        <el-descriptions-item label="模型推理">{{ formatDuration(dgaResult.duration_ms) }}</el-descriptions-item>
-        <el-descriptions-item label="模型版本">{{ dgaResult.model_version }}</el-descriptions-item>
-      </el-descriptions>
-      <el-collapse class="dga-model-collapse">
-        <el-collapse-item name="model-details">
-          <template #title>查看 10 个模型结果</template>
-          <el-table :data="dgaResult.models" border stripe>
-            <el-table-column prop="name" label="模型" min-width="130" />
-            <el-table-column label="判定" width="110">
-              <template #default="{ row }">{{ row.verdict === 1 ? '恶意' : row.verdict === 0 ? '安全' : '可疑' }}</template>
-            </el-table-column>
-            <el-table-column label="模型分数" width="130">
-              <template #default="{ row }">{{ Number(row.score).toFixed(4) }}</template>
-            </el-table-column>
-            <el-table-column label="p 值" width="120">
-              <template #default="{ row }">{{ Number(row.p_value).toFixed(4) }}</template>
-            </el-table-column>
-          </el-table>
         </el-collapse-item>
       </el-collapse>
     </section>
@@ -365,12 +279,6 @@ const apiService = axios.create({
 })
 
 const showSection = ref('fileInfo')
-const activeTool = ref('file')
-const analysisTabs = [
-  { id: 'file', label: '文件检测' },
-  { id: 'url', label: 'URL 检测' },
-  { id: 'search', label: 'SHA256 查询' }
-]
 const modelsOpen = ref(['modelCatalog', 'sampleLibrary'])
 const loading = ref(false)
 const maxUploadSize = ref(1024 * 1024 * 1024)
@@ -390,12 +298,6 @@ const fileInput = ref(null)
 const resultSection = ref(null)
 const hashQuery = ref('')
 const searching = ref(false)
-const dgaInput = ref('')
-const dgaLoading = ref(false)
-const dgaWaitSeconds = ref(0)
-const dgaResult = ref(null)
-const dgaError = ref('')
-let dgaWaitTimer
 const modelNames = ref([
   'MalConv', 'MalConv2', 'ByteTransformer', 'SaxeBerlinDNN', 'EmberDNN',
   'NatarajKNN', 'DrebinSVM', 'DL4MD', 'PEMinerRF', 'DrebinImport',
@@ -507,7 +409,6 @@ onUnmounted(() => {
   window.removeEventListener('pagehide', notifyPageLeave)
   detectionAbort.abort()
   window.clearInterval(modelHealthTimer)
-  window.clearInterval(dgaWaitTimer)
 })
 
 function notifyPageLeave() {
@@ -576,39 +477,6 @@ function parseIni(text) {
     }
   }
   return result
-}
-
-async function submitDga() {
-  if (dgaLoading.value) return
-  const input = dgaInput.value.trim()
-  if (!input || input.length > 2048) {
-    dgaError.value = '请输入不超过2048个字符的域名或URL'
-    return
-  }
-  dgaError.value = ''
-  dgaResult.value = null
-  dgaLoading.value = true
-  dgaWaitSeconds.value = 0
-  dgaWaitTimer = window.setInterval(() => { dgaWaitSeconds.value += 1 }, 1000)
-  try {
-    const { data } = await apiService.post(`${apiBaseUrl.value}/dga/predict`, { input }, { timeout: 120000 })
-    dgaResult.value = data
-  } catch (error) {
-    dgaError.value = error.response?.data?.detail || '域名检测服务暂不可用，请稍后重试'
-  } finally {
-    window.clearInterval(dgaWaitTimer)
-    dgaWaitTimer = undefined
-    dgaLoading.value = false
-  }
-}
-
-function dgaVerdictTitle(verdict) {
-  return verdict === 0 ? '安全' : verdict === 1 ? '恶意' : '可疑'
-}
-
-function formatDuration(value) {
-  const ms = Number(value)
-  return Number.isFinite(ms) ? `${ms < 1000 ? Math.round(ms) : (ms / 1000).toFixed(2)}${ms < 1000 ? ' ms' : ' 秒'}` : '—'
 }
 
 function resetResult() {
