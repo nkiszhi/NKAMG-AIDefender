@@ -59,6 +59,8 @@ class ConfigLoadingTests(unittest.TestCase):
 
         self.assertEqual(config.getint("server", "port"), 5006)
         self.assertEqual(config.get("codefender", "api_base"), "http://127.0.0.1:8001")
+        self.assertEqual(config.get('dga', 'api_base'), 'http://127.0.0.1:18023')
+        self.assertEqual(config.getint('dga', 'timeout_seconds'), 120)
 
     def test_local_config_overrides_example_config(self):
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -58,6 +58,12 @@ class Settings:
             url.strip().rstrip('/') for url in self._get('codefender', 'api_bases', '').split(',') if url.strip()
         )) or [self.codefender_api_base]
         self.codefender_api_base = self.codefender_api_bases[0]
+        self.dga_api_base = os.getenv(
+            'DGA_API_BASE', self._get('dga', 'api_base', 'http://127.0.0.1:18023')
+        ).strip().rstrip('/')
+        self.dga_timeout_seconds = max(5, min(
+            600, int(os.getenv('DGA_TIMEOUT_SECONDS', self._get('dga', 'timeout_seconds', '120')))
+        ))
         self.codefender_scan_endpoint = self._get("codefender", "scan_endpoint", "")
         self.codefender_predict_endpoint = self._get("codefender", "predict_endpoint", "/predict-single")
         self.codefender_response_contract = self._get("codefender", "response_contract", "web").strip().lower()

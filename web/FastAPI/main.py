@@ -38,6 +38,12 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
 logger = logging.getLogger("aidefender")
+
+
+class DGAPredictRequest(BaseModel):
+    input: str = Field(min_length=1, max_length=2048)
+
+
 sample_repository = SampleRepository(settings)
 stats_repository = StatsRepository(settings)
 aidpe_outbox = ResultOutbox(settings.aidpe_outbox_path)
@@ -212,6 +218,56 @@ async def root() -> dict:
 @app.get("/health")
 async def health_check() -> dict:
     return {"status": "healthy"}
+
+
+@app.post('/dga/predict', tags=['域名检测'], summary='通过独立DGA服务检测URL主机名')
+async def dga_predict(payload: DGAPredictRequest) -> dict:
+    """Proxy to the loopback-only DGA service; never fetch the submitted URL."""
+    try:
+        response = await asyncio.to_thread(
+            requests.post,
+            f'{settings.dga_api_base}/v1/predict',
+            json={'input': payload.input},
+            timeout=(3, settings.dga_timeout_seconds),
+        )
+    except requests.Timeout as error:
+        raise HTTPException(status_code=504, detail='域名检测等待超时，请稍后重新提交') from error
+    except requests.RequestException as error:
+        raise HTTPException(status_code=503, detail='DGA检测服务暂不可用') from error
+
+    try:
+        result = response.json()
+    except ValueError as error:
+        raise HTTPException(status_code=502, detail='DGA检测服务返回格式异常') from error
+    if not isinstance(result, dict):
+        raise HTTPException(status_code=502, detail='DGA检测服务返回格式异常')
+
+    if response.status_code == 422:
+        raise HTTPException(status_code=422, detail=result.get('message', '输入的域名或URL无效'))
+    if response.status_code == 503 and result.get('error') == 'queue_full':
+        raise HTTPException(status_code=503, detail='当前排队人数较多，请稍后重新提交')
+    if response.status_code != 200:
+        status = 503 if response.status_code == 503 else 502
+        raise HTTPException(status_code=status, detail='DGA检测服务暂不可用')
+
+    verdict = result.get('verdict')
+    models = result.get('models')
+    if (verdict not in (0, 1, 2) or not isinstance(models, list) or len(models) != 10
+            or not isinstance(result.get('hostname'), str)
+            or not isinstance(result.get('feature_domain'), str)):
+        raise HTTPException(status_code=502, detail='DGA检测结果不完整')
+    return {
+        'schema_version': result.get('schema_version', '1'),
+        'request_id': result.get('request_id'),
+        'hostname': result['hostname'],
+        'feature_domain': result['feature_domain'],
+        'verdict': verdict,
+        'label': ('safe', 'malicious', 'suspicious')[verdict],
+        'model_version': result.get('model_version', 'unknown'),
+        'duration_ms': result.get('duration_ms'),
+        'queue_wait_ms': result.get('queue_wait_ms', 0),
+        'models': models,
+    }
 
 
 @app.get("/upload-policy")
