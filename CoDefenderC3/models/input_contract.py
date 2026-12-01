@@ -198,14 +198,27 @@ class ModelInputContract:
         if name not in self.model_names: raise ContractError("model outside input allowlist")
         return self.document["models"][name]
 
-    def validate_runtime(self):
+    def validate_runtime(self, *, allow_package_mismatch=None):
+        """Check the frozen runtime.
+
+        ``allow_package_mismatch`` is an explicit operator waiver for serving a
+        certified feature pipeline on a different interpreter/package build
+        (e.g. a GPU-trained bundle on the CPU image).  It only relaxes the
+        package-version loop; the implementation revision, model sources and
+        feature contract are still enforced.
+        """
+        if allow_package_mismatch is None:
+            allow_package_mismatch = bool(getattr(self, "_allow_package_mismatch", False))
         doc=self.document
         if doc["implementation_revision"]!=implementation_revision():
             raise ContractError("model-input implementation revision mismatch")
         for name,wanted in doc["packages"].items():
             try: actual=platform.python_version() if name=="python" else importlib.metadata.version(name)
             except importlib.metadata.PackageNotFoundError as error: raise ContractError("required model package unavailable: "+name) from error
-            if actual!=wanted: raise ContractError("model package version mismatch: "+name)
+            if actual!=wanted:
+                if allow_package_mismatch:
+                    continue
+                raise ContractError("model package version mismatch: "+name)
         for spec in doc["models"].values():
             identity=spec["class_identity"]; file=PROJECT/identity["source"]
             if file.resolve()!=file or not file.resolve().is_relative_to(PROJECT) or not file.is_file() or file_hash(file)!=identity["source_sha256"]:

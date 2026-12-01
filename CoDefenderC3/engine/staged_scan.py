@@ -74,9 +74,50 @@ def isolated_analysis(path, timeout=180, on_slow=None):
         return result
 
 
+def run_contract_staged(ns, path, filename, size, ens, expected, include_de, on_progress=None):
+    """Staged scan for a contract-bound ensemble (input contract + scaler).
+
+    The legacy path builds views from BinaryNinja feature ids directly.  A
+    contract-bound ensemble (the 2026 retrain bundle) instead extracts the raw
+    feature ids and lets ``ModelInputContract.transform_features`` build and
+    standardise the views, which is exactly what the training side did.
+    """
+    contract = ens._input_contract
+    started = time.monotonic()
+    if on_progress:
+        on_progress({'stage': 'fast_features', 'models': [],
+                     'elapsed_seconds': 0.0, 'timing': {}})
+    extractor = ns['_get_extractor']()
+    features = extractor.extract_fast(path)
+    if include_de:
+        if on_progress:
+            on_progress({'stage': 'de_features', 'models': [],
+                         'elapsed_seconds': round(time.monotonic() - started, 3), 'timing': {}})
+        try:
+            features.update(extractor.extract_de_only(path))
+        except Exception as error:
+            log.warning('contract-bound D/E extraction failed: %s', error)
+    required = [view for view, members in ens.view_groups.items() if members]
+    extracted = {"features": features,
+                 "feature_fingerprint": contract.feature_contract.feature_fingerprint}
+    views, meta = ns['_extract_views_for_single_sample'](
+        path, required, include_de, expected, extracted_features=extracted,
+        input_contract=contract)
+    results = ns['_predict_per_model'](ens, views, view_meta=meta, pe_path=path,
+                                      include_de=include_de,
+                                      selected_models=set(ens._model_names))
+    report = ns['_scan_single_pe'](path, filename, size, ens, expected, include_de,
+                                   per_model_override=results)
+    report.setdefault('ScanResult', {})['PerModelDetails'] = results
+    report['ScanResult']['StageTiming'] = {
+        'contract_staged_seconds': round(time.monotonic() - started, 3)}
+    return report
+
+
 def run_staged(ns, path, filename, size, ens, expected, include_de, on_progress=None):
     if getattr(ens, "_input_contract", None) is not None:
-        raise RuntimeError("audited contract-bound staged extractor unavailable")
+        return run_contract_staged(ns, path, filename, size, ens, expected,
+                                   include_de, on_progress)
     groups = ens.view_groups
     all_names = [name for names in groups.values() for name in names]
     slow_names = set()

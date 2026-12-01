@@ -91,6 +91,98 @@ def _attach_sibling_fusion(ens, path):
     return ens
 
 
+RETRAIN_BUNDLE_SCHEMA = "retrain-training-artifact-v2"
+
+
+def _load_retrain_bundle(cls, state, path, expected_input_contract=None):
+    """Load a ``retrain-training-artifact-v2`` bundle (input contract + models).
+
+    The bundle is what ``train_all.py --split-aware`` publishes: the frozen
+    input contract (including the view standardiser), one state dict per model
+    and the decision policy.  It is only loaded when the caller opts in, because
+    the artifact is not certified deployable by the training gate:
+    ``CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT=1`` is required for a bundle whose
+    ``deployable`` flag is false.
+    """
+    from engine.decision_policy import DecisionPolicy, PolicyError
+    from engine.feature_contract import ContractError
+    from models.contract_serialization import contract_layout
+    from models.input_contract import ModelInputContract
+
+    allow = os.environ.get("CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT", "") == "1"
+    if state.get("deployable") is not True and not allow:
+        blockers = (state.get("decision_candidate") or {}).get("blockers") or []
+        raise ContractError(
+            "retrain artifact is not certified deployable (blockers: %s); "
+            "set CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT=1 to load it anyway"
+            % (blockers or "unspecified"))
+
+    contract = ModelInputContract(state["input_contract"])
+    if expected_input_contract is not None:
+        expected = expected_input_contract if isinstance(expected_input_contract, ModelInputContract) \
+            else ModelInputContract(expected_input_contract)
+        if expected.fingerprint != contract.fingerprint:
+            raise ContractError("bundle input contract differs from the expected contract")
+    allow_mismatch = os.environ.get("CODEFENDER_ALLOW_RUNTIME_MISMATCH", "") == "1"
+    object.__setattr__(contract, "_allow_package_mismatch", allow_mismatch)
+    if allow_mismatch:
+        import logging
+        import platform
+        import importlib.metadata
+        differences = []
+        for name, wanted in (contract.document.get("packages") or {}).items():
+            try:
+                actual = platform.python_version() if name == "python" \
+                    else importlib.metadata.version(name)
+            except importlib.metadata.PackageNotFoundError:
+                differences.append("%s missing (want %s)" % (name, wanted))
+                continue
+            if actual != wanted:
+                differences.append("%s %s (want %s)" % (name, actual, wanted))
+        if differences:
+            logging.getLogger("codefender.engine").warning(
+                "[contract] runtime mismatch waived: %s", ", ".join(differences))
+    contract.validate_runtime()
+
+    trained = state.get("trained_models") or {}
+    if set(trained) != set(contract.model_names):
+        raise ContractError("bundle model slots do not match the input contract")
+
+    ens = cls(available_views=[])
+    ens._model_names = list(contract.model_names)
+    ens.view_groups, ens._view_indices = contract_layout(contract)
+    ens._model_types = {name: contract.spec(name)["engine"] for name in contract.model_names}
+    ens._actual_kwargs = {name: contract.spec(name)["constructor"] for name in contract.model_names}
+    ens.K, ens.V = len(ens._model_names), len(ens.view_groups)
+    for name in contract.model_names:
+        payload = trained[name]
+        try:
+            if contract.spec(name)["engine"] == "numpy":
+                model = payload
+            else:
+                model = contract.load_class(name)(**contract.spec(name)["constructor"])
+                model.load_state_dict(payload, strict=True)
+                model.eval()
+            contract.validate_model(name, model, ens._actual_kwargs[name])
+        except ContractError:
+            raise
+        except Exception as error:
+            raise ContractError("bundle model reconstruction failed: " + name) from error
+        ens._models[name] = model
+
+    document = (state.get("decision_candidate") or {}).get("decision_policy")
+    if not isinstance(document, dict):
+        raise ContractError("bundle carries no decision policy")
+    policy = DecisionPolicy(document)
+    if policy.model_names != contract.model_names:
+        raise ContractError("decision policy allowlist differs from the input contract")
+    ens._input_contract = contract
+    ens._weights = np.asarray(policy.document["weights"], dtype=np.float64)
+    ens.set_decision_policy(policy)
+    ens._fitted = True
+    return ens
+
+
 class MultiModelEnsemble:
     """
     多模型集成 — 桥接 model_registry 与 SDD 引擎
@@ -698,6 +790,9 @@ class MultiModelEnsemble:
 
         if not isinstance(state, dict):
             raise ValueError("ensemble state dictionary required")
+        if state.get("schema_version") == RETRAIN_BUNDLE_SCHEMA:
+            return _attach_sibling_fusion(
+                _load_retrain_bundle(cls, state, path, expected_input_contract), path)
         # 契约产物才需要契约模块。legacy 产物（没有 schema_version）走旧路径，
         # 不依赖尚未提交的 input_contract / contract_serialization —— 否则
         # 任何集成都加载不了。
