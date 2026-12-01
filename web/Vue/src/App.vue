@@ -3,47 +3,69 @@
     <section class="header">
       <div class="brand-lockup">
         <div class="brand-mark" aria-hidden="true"><img src="/nkamg-logo.png" alt="NKAMG-AIDefender" /></div>
-        <div>
+        <div class="brand-copy">
           <div class="eyebrow">NKAMG · 南开大学反病毒实验室</div>
-          <div class="brand-title-row">
-            <h1>NKAMG-AIDefender</h1>
-            <a class="project-repo-link" href="https://github.com/nkiszhi/NKAMG-AIDefender" target="_blank" rel="noopener noreferrer" aria-label="访问 NKAMG-AIDefender 开源项目 GitHub 仓库（新窗口打开）">https://github.com/nkiszhi/NKAMG-AIDefender</a>
-          </div>
+          <h1>NKAMG-AIDefender</h1>
           <p>面向 PE 样本的多模型威胁分析平台</p>
+          <a class="project-repo-link" href="https://github.com/nkiszhi/NKAMG-AIDefender" target="_blank" rel="noopener noreferrer" aria-label="访问 NKAMG-AIDefender 开源项目 GitHub 仓库（新窗口打开）">GitHub 项目</a>
         </div>
       </div>
-      <div class="header-tools">
-        <form class="hash-search" @submit.prevent="searchSample">
-          <el-icon aria-hidden="true"><Search /></el-icon>
-          <input v-model.trim="hashQuery" type="search" maxlength="64" spellcheck="false" placeholder="输入64位SHA256查询" aria-label="SHA256精确查询" />
-          <button type="submit" :disabled="searching || !hashQuery">{{ searching ? '查询中' : '查询' }}</button>
-        </form>
-        <div class="status-tags">
+      <div class="status-tags">
         <span class="service-status" :class="modelService.dispatch_paused || modelService.ready_workers < modelService.total_workers ? 'is-warning' : modelService.ready ? 'is-ready' : modelService.connected ? 'is-warning' : 'is-offline'">
           <i></i>
           {{ checkingModels ? '正在检查模型服务' : serviceStatus(modelService) }}
         </span>
-        </div>
       </div>
     </section>
 
     <section class="workbench">
-      <div class="upload-zone" @drop="handleDrop" @dragover.prevent>
-        <input ref="fileInput" class="hidden-input" type="file" @change="handleFileChange" />
-        <div class="upload-orbit" aria-hidden="true"><el-icon class="upload-icon"><UploadFilled /></el-icon></div>
-        <div class="eyebrow">STATIC FILE ANALYSIS</div>
-        <div class="upload-title">上传样本，开始安全分析</div>
-        <div class="upload-subtitle">选择或拖入 PE 文件，查看检测结果。</div>
-        <div class="upload-actions">
-          <el-button type="primary" :loading="loading" @click="selectFile">选择待检文件</el-button>
-          <span>单文件不超过 {{ formatFileSize(maxUploadSize) }}</span>
+      <nav class="workbench-tabs" aria-label="检测类型">
+        <button id="tool-tab-file" class="workbench-tab" :class="{ 'is-active': activeToolTab === 'file' }" type="button" :aria-selected="activeToolTab === 'file'" @click="activeToolTab = 'file'">FILE</button>
+        <button id="tool-tab-url" class="workbench-tab" :class="{ 'is-active': activeToolTab === 'url' }" type="button" :aria-selected="activeToolTab === 'url'" @click="activeToolTab = 'url'">URL</button>
+        <button id="tool-tab-search" class="workbench-tab" :class="{ 'is-active': activeToolTab === 'search' }" type="button" :aria-selected="activeToolTab === 'search'" @click="activeToolTab = 'search'">SEARCH</button>
+      </nav>
+      <div class="tool-panels">
+        <div v-show="activeToolTab === 'file'" class="tool-panel">
+          <div class="upload-zone" @drop="handleDrop" @dragover.prevent>
+            <input ref="fileInput" class="hidden-input" type="file" @change="handleFileChange" />
+            <div class="panel-feature-mark" aria-hidden="true"><el-icon class="upload-icon"><UploadFilled /></el-icon></div>
+            <div class="eyebrow">STATIC FILE ANALYSIS</div>
+            <div class="upload-title">上传样本，开始安全分析</div>
+            <div class="upload-subtitle">选择或拖入 PE 文件，查看检测结果。</div>
+            <div class="upload-actions">
+              <el-button type="primary" :loading="loading" @click="selectFile">选择待检文件</el-button>
+              <span>单文件不超过 {{ formatFileSize(maxUploadSize) }}</span>
+            </div>
+            <div v-if="loading" class="upload-progress" role="status"><span class="pulse-dot"></span>{{ detectionMessage }}</div>
+            <el-alert v-if="detectionFailure" type="error" :closable="false" show-icon title="分析失败 · Failed" role="alert">
+              <p>{{ detectionFailure.detail }}</p>
+              <p v-if="detectionFailure.code">错误码：{{ detectionFailure.code }}</p>
+              <p>未取得最终联合判定。{{ detectionFailure.retryable === false ? '请勿重复上传此样本；如需复测，请联系管理员。' : '请先检查服务状态。' }}</p>
+            </el-alert>
+          </div>
         </div>
-        <div v-if="loading" class="upload-progress" role="status"><span class="pulse-dot"></span>{{ detectionMessage }}</div>
-        <el-alert v-if="detectionFailure" type="error" :closable="false" show-icon title="分析失败 · Failed" role="alert">
-          <p>{{ detectionFailure.detail }}</p>
-          <p v-if="detectionFailure.code">错误码：{{ detectionFailure.code }}</p>
-          <p>未取得最终联合判定。{{ detectionFailure.retryable === false ? '请勿重复上传此样本；如需复测，请联系管理员。' : '请先检查服务状态。' }}</p>
-        </el-alert>
+        <section v-show="activeToolTab === 'url'" class="tool-panel url-panel">
+          <div class="url-panel-content">
+            <div class="panel-feature-mark url-feature-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M19.5 28.5l-3 3a7 7 0 0 1-9.9-9.9l8-8a7 7 0 0 1 9.9 0"/><path d="M28.5 19.5l3-3a7 7 0 0 1 9.9 9.9l-8 8a7 7 0 0 1-9.9 0"/><path d="M17 31l14-14"/></svg></div>
+            <div class="eyebrow">URL / DOMAIN ANALYSIS</div>
+            <h2>URL 域名检测</h2>
+            <p>分析 URL 中域名的 DGA 特征，不会访问网站或跟随跳转。</p>
+            <span class="development-note">DGA 域名检测</span>
+          </div>
+        </section>
+        <section v-show="activeToolTab === 'search'" class="tool-panel search-panel">
+          <div class="search-panel-content">
+            <div class="panel-feature-mark" aria-hidden="true"><el-icon><Search /></el-icon></div>
+            <div class="eyebrow">SHA256 LOOKUP</div>
+            <h2>精确查询样本库</h2>
+            <p>输入文件 SHA256，查询已有样本记录与检测结果。</p>
+            <form class="hash-search" @submit.prevent="searchSample">
+              <el-icon aria-hidden="true"><Search /></el-icon>
+              <input v-model.trim="hashQuery" type="search" maxlength="64" spellcheck="false" placeholder="输入64位SHA256查询" aria-label="SHA256精确查询" />
+              <button type="submit" :disabled="searching || !hashQuery">{{ searching ? '查询中' : '查询' }}</button>
+            </form>
+          </div>
+        </section>
       </div>
 
       <el-collapse v-model="modelsOpen" class="models-collapse">
@@ -270,6 +292,7 @@ import { mergeLocalFileInfo } from './localPeInfo.js'
 import { hasStoredModelReport, initialReportSection } from './storedModelReport.js'
 
 const detectionStatsPanel = ref(null)
+const activeToolTab = ref('file')
 
 let identityStorage
 try { identityStorage = window.localStorage } catch { /* Use page memory. */ }
