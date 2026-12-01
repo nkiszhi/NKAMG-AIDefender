@@ -26,7 +26,7 @@ def validate_graph(g,expected_sha):
  edges(g.get('function_edges'),n)
  return g
 
-def make_plan(selection,output,seed=20261116):
+def make_plan(selection,output,seed=20261116,equal_strata=True):
  selection=pathlib.Path(selection).resolve();rows=[json.loads(l) for l in selection.read_text(encoding='utf8').splitlines() if l.strip()]
  seen=set();groups=collections.defaultdict(list);counts=collections.Counter()
  for original in rows:
@@ -36,7 +36,7 @@ def make_plan(selection,output,seed=20261116):
   ss=r.get('ssdeep','');valid_ss=bool(re.fullmatch(r'[1-9][0-9]*:[A-Za-z0-9+/]+:[A-Za-z0-9+/]+',ss))
   gid='ssdeep-exact:'+digest(ss) if valid_ss else 'sha256:'+h
   r.update(sample_id=h,group_id=gid,group_rule='source_ssdeep_exact' if valid_ss else 'sha256_only',label_value=int(label=='malicious'));groups[gid].append(r)
- if len(counts)!=8 or len(set(counts.values()))!=1 or not rows:raise ValueError('eight equal nonempty strata required')
+ if len(counts)!=8 or not rows or (equal_strata and len(set(counts.values()))!=1):raise ValueError('eight nonempty strata required (equal unless equal_strata=False)')
  totals=collections.Counter((r['label'],r['pe_type']) for r in rows);used={role:collections.Counter() for role in ROLES};assigned=[]
  for gid,rs in sorted(groups.items(),key=lambda kv:(-len(kv[1]),digest([seed,kv[0]]))):
   if len({r['label'] for r in rs})!=1:raise ValueError('exact ssdeep group has conflicting labels; manual review required')

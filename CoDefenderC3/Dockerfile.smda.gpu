@@ -79,6 +79,18 @@ RUN pip3 install --no-cache-dir --timeout 600 --progress-bar off \
         --trusted-host mirrors.cloud.tencent.com \
         -r requirements.txt smda
 
+# ── EMBER 特征（V11_ensemble 视角）────────────────────────────────────
+COPY _tools/ ./_tools/
+RUN pip3 install --no-cache-dir --timeout 600 --progress-bar off \
+        -i https://mirrors.cloud.tencent.com/pypi/simple \
+        --trusted-host mirrors.cloud.tencent.com \
+        "scipy==1.15.3" "scikit-learn==1.7.2" "pandas==2.3.3" \
+        "numpy==2.4.6" && \
+    python3 -c "import sys; sys.path.insert(0, '/app/_tools/ember'); \
+from ember.features import PEFeatureExtractor; \
+e = PEFeatureExtractor(feature_version=2, print_feature_warning=False); \
+print('   ember dim', e.dim); assert e.dim == 2381, e.dim"
+
 # 卸掉编译工具（减小镜像）
 RUN set -eux; \
     apt-get purge -y build-essential python3-dev; \
@@ -96,6 +108,9 @@ print('   torchvision::nms OK ->', nms(_b, _s, 0.5).tolist())" && \
 
 # ── 模型权重（736MB）与应用代码 ─────────────────────────────────────────
 COPY ensemble.pkl ./ensemble.pkl
+
+# p10 训练产物（runtime bundle + fusion policy）
+COPY p10/ ./p10/
 COPY config.py model_registry.py insn_categories.py ./
 COPY engine/             ./engine/
 COPY core/               ./core/
@@ -118,7 +133,8 @@ ENV OPENBLAS_NUM_THREADS=1 \
     OMP_NUM_THREADS=1 \
     MKL_NUM_THREADS=1 \
     NUMEXPR_NUM_THREADS=1 \
-    CODEFENDER_MODEL_PATH=/app/ensemble.pkl \
+    CODEFENDER_MODEL_PATH=/app/p10/trained_models_runtime.pkl \
+    CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT=1 \
     CODEFENDER_HASH_DB_DIR=/app/signatures \
     CODEFENDER_ENV=prod \
     CODEFENDER_RUNTIME_CFG_DISABLE=1 \

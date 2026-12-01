@@ -10,6 +10,12 @@ PE 文件检测、特征提取及训练组件。当前部署 `ensemble.pkl` 为 
 - [训练指南](train/README.md)：数据集构建、续训、产物验证。
 - [模型与论文材料](docs/PAPERS.md)：当前部署清单、候选模型和实现边界。
 
+## p10 部署（当前最新）
+
+- [p10 使用说明](docs/USAGE_P10.md)：32 模型 + top-3 融合的启动、健康检查、阈值与换权重。
+- [p10 Docker 构建](docs/DOCKER_P10.md)：CPU / GPU 镜像构建、打包导出、故障排查。
+- [权重与代码版本对照](docs/P10_WEIGHTS.md)：原始 bundle / runtime bundle 的 revision 与对应 tag / main。
+
 ## 最小启动
 
 先按[依赖安装说明](docs/README.md#21-安装依赖)准备 Python 环境和 `ensemble.pkl`。从本目录执行：

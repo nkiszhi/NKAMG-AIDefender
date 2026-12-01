@@ -10,6 +10,9 @@
 | [CoDefenderC3 README](../README.md) | 模型组件入口与目录导航 |
 | [模型服务 README](README.md) | 共享监听、依赖、生产/开发启动、响应协议及管理接口 |
 | [TESTING](TESTING.md) | 单元回归、真实 PE 验证、HTTP 检查及验收边界 |
+| [p10 使用说明](USAGE_P10.md) | 32 模型 + top-3 融合：启动、验证、阈值、换权重 |
+| [p10 Docker 构建](DOCKER_P10.md) | CPU / GPU 镜像、导出、故障排查 |
+| [p10 权重版本对照](P10_WEIGHTS.md) | 原始 bundle / runtime bundle 的 revision 与 tag / main |
 | [Docker 测试脚本](DOCKER_TEST_SCRIPTS_USAGE.md) | 构建前检查、冒烟测试范围及脚本已知限制 |
 | [SMDA 后端](SMDA_BACKEND.md) | 默认后端、CPU/GPU 镜像、超时和缓存 |
 | [Binary Ninja 指南](BINARYNINJA_OPTIMIZATION_GUIDE.md) | 显式启用 BN、授权与真实可用配置 |

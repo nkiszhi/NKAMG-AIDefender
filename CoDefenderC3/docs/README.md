@@ -1,5 +1,8 @@
 # CoDefenderC3 启动与接口说明
 
+> **p10 最新部署**：32 模型 + top-3 融合的启动与验证见 [USAGE_P10.md](USAGE_P10.md)，镜像构建见 [DOCKER_P10.md](DOCKER_P10.md)，权重版本对照见 [P10_WEIGHTS.md](P10_WEIGHTS.md)。
+
+
 核对日期：2026-11-11。[全部文档索引](INDEX.md)。
 
 CoDefenderC3 是 PE 文件检测服务。当前部署模型包含 33 个模型、15 个视图组；配置/注册表还保留 V11 候选模型，不能按源码目录数推断部署数量。实际参与推理的模型取决于特征是否可用，以 `/model-info` 和模型覆盖统计为准。
