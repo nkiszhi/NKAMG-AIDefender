@@ -131,7 +131,15 @@ class RetrainSplitLoader:
                 if type(r.get("size")) is not int or r["size"] <= 0:
                     raise ContractError("invalid sample size")
                 if label == 1:
-                    months = plan["train_months"] if role == "train" else [plan["test_month"]] if role == "test" else [plan["development_month"]]
+                    # A role may cover several months: the optimized 2026 test
+                    # window is three months wide.  Accept both the plural
+                    # spelling and the older single-month one.
+                    if role == "train":
+                        months = list(plan.get("train_months") or [])
+                    elif role == "test":
+                        months = list(plan.get("test_months") or ([plan["test_month"]] if plan.get("test_month") else []))
+                    else:
+                        months = list(plan.get("development_months") or ([plan["development_month"]] if plan.get("development_month") else []))
                     if r["month"] not in months or date.fromisoformat(r["timestamp"]).isoformat()[:7] != r["month"]:
                         raise ContractError("temporal role violation")
                 elif r["month"] or r["timestamp"] or r["timestamp_kind"] != "unavailable":
@@ -200,10 +208,22 @@ class RetrainSplitLoader:
         atomic_json(self.cache_dir / "status" / self.contract.feature_fingerprint / (key + ".json"), value)
         return value
 
-    def ensure_features(self, role, builder):
-        """Explicitly extract only one role; cache failed statuses but never failure arrays."""
+    def ensure_features(self, role, builder, limit=None, workers=1):
+        """Explicitly extract only one role; cache failed statuses but never failure arrays.
+
+        ``limit`` bounds the number of samples processed.  That is how a
+        throughput pilot or a staged run is done without pretending the rest
+        of the role was covered.
+
+        ``workers`` extracts several samples at once.  The builder runs the
+        analysis in a subprocess, so threads are enough; the per-sample lock
+        keeps two workers from touching the same cache entry.
+        """
         statuses = []
-        for sample in self._role(role):
+        samples = self._role(role)
+        if limit is not None:
+            samples = samples[:limit]
+        def one(sample):
             cache_path = self.feature_cache_path(sample["sample_id"])
             key = digest(self._identity(sample))
             with key_lock(self.cache_dir / "locks" / (key + ".lock")):
@@ -212,8 +232,7 @@ class RetrainSplitLoader:
                     self._verify_source(sample)
                     try:
                         read_features(cache_path, self._identity(sample), self.contract)
-                        statuses.append(self._status(sample, "cached"))
-                        continue
+                        return self._status(sample, "cached")
                     except (FileNotFoundError, ContractError):
                         pass
                     # Analyze an immutable byte copy, not a path/mtime identity. Legacy
@@ -231,18 +250,24 @@ class RetrainSplitLoader:
                     if result.status not in {"ok", "timeout", "partial", "error"}:
                         raise ContractError("unknown analysis status")
                     if result.status != "ok":
-                        statuses.append(self._status(sample, result.status, result.error))
-                        continue
+                        return self._status(sample, result.status, result.error)
                     self._verify_source(sample)
                     if file_sha256(snapshot) != sample["sha256"]:
                         raise ContractError("snapshot changed during extraction")
                     write_features(cache_path, result.features, self._identity(sample), self.contract)
-                    statuses.append(self._status(sample, "ok"))
+                    return self._status(sample, "ok")
                 except Exception as error:
-                    statuses.append(self._status(sample, "error", "%s: %s" % (type(error).__name__, error)))
+                    return self._status(sample, "error", "%s: %s" % (type(error).__name__, error))
                 finally:
                     if snapshot is not None and os.path.exists(snapshot):
                         os.unlink(snapshot)
+
+        if workers and workers > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                statuses = list(pool.map(one, samples))
+        else:
+            statuses = [one(sample) for sample in samples]
         return {"split": role, "requested": len(statuses), "successful": sum(s["status"] in {"ok", "cached"} for s in statuses), "statuses": statuses}
 
     def _failure_status(self, sample):

@@ -50,6 +50,56 @@ def close_batch(batch):
         if mmap is not None and not mmap.closed: mmap.close()
 
 
+#: A float view whose raw magnitude exceeds this is standardised.  The integer
+#: views are token inputs (RAW_BYTES, opcode sequences) whose dtype is part of
+#: the frozen contract, so they are never rescaled.
+UNSTABLE_VIEW_LIMIT = 1e3
+
+#: The standardised view is clipped at this many standard deviations.  A z-score
+#: alone still leaves outliers at tens of sigma, and one such value is enough to
+#: make a neural network diverge.
+NORMALISATION_CLIP = 10.0
+
+
+def fit_view_normalization(batch, views, contract, *, limit=UNSTABLE_VIEW_LIMIT):
+    """Per-feature standardisation, fitted on the train split only.
+
+    Several views carry values that span many orders of magnitude (the PE
+    structure view reaches 1e19, the import view 6e7).  The scale-sensitive
+    models - the linear ones and the neural ones - collapse to a constant
+    score on such input, while the tree models are immune because they do not
+    care about the scale.
+
+    The statistics are fitted on the train rows only and travel inside the
+    input contract, so the training side and the serving side apply exactly
+    the same transform.  Views whose magnitude is already sane are left
+    untouched: their models already work and their input distribution stays
+    exactly as it was.
+    """
+    import base64
+    normalizers = {}
+    for name in views:
+        spec = contract.view_spec(name)
+        if spec["dtype"] != "<f4":
+            continue
+        array = batch.views.get(name)
+        if array is None or getattr(array, "dtype", None) != np.dtype("float32"):
+            continue
+        sample = np.asarray(array[:4096])
+        peak = float(np.abs(sample).max()) if sample.size else 0.0
+        if not np.isfinite(peak) or peak <= limit:
+            continue
+        mean = np.asarray(array, dtype=np.float64).mean(axis=0)
+        scale = np.asarray(array, dtype=np.float64).std(axis=0)
+        scale = np.where(np.isfinite(scale) & (scale > 1e-6), scale, 1.0)
+        normalizers[name] = dict(
+            count=int(array.shape[0]),
+            mean=base64.b64encode(mean.astype(np.float32).tobytes()).decode("ascii"),
+            scale=base64.b64encode(scale.astype(np.float32).tobytes()).decode("ascii"),
+            clip=float(NORMALISATION_CLIP))
+    return normalizers
+
+
 def checked_batch(loader, role, views):
     if role not in {"train", "model_val", "calibration"}:
         raise ContractError("training runner cannot read test or role aliases")
@@ -392,11 +442,9 @@ def run_training(loader, backend, names, options, run_root, run_id, *, resume=Fa
     input_contract = getattr(backend, "input_contract", None)
     if getattr(backend, "requires_input_contract", False) is True and not isinstance(input_contract, ModelInputContract):
         raise ContractError("real training backend did not bind frozen model inputs")
-    input_fields = {}
     if input_contract is not None:
         validate_input_specs(input_contract, loader.contract.document, names, specs)
         input_contract.validate_runtime()
-        input_fields = dict(input_contract=input_contract.document, input_fingerprint=input_contract.fingerprint)
     if options["mode"] == "finetune" and any(specs[n].get("engine") == "numpy" for n in names):
         raise ContractError("NumPy finetune is unsupported; declare scratch explicitly")
     views = list(dict.fromkeys(specs[n]["view"] for n in names))
@@ -406,6 +454,18 @@ def run_training(loader, backend, names, options, run_root, run_id, *, resume=Fa
         validation = checked_batch(loader, "model_val", views)
         if set(train.sample_ids.tolist()) & set(validation.sample_ids.tolist()):
             raise ContractError("train and model_val sample overlap")
+        input_fields = {}
+        if input_contract is not None:
+            # The scaler may only see the train rows; it then travels inside
+            # the contract, so serving applies the very same transform.
+            normalizers = fit_view_normalization(train, views, loader.contract)
+            if normalizers:
+                input_contract = input_contract.with_normalization(normalizers)
+                backend.input_contract = input_contract
+                input_contract.validate_runtime()
+                print("[归一化] 已标准化视角: %s" % ", ".join(sorted(normalizers)), flush=True)
+            input_fields = dict(input_contract=input_contract.document,
+                                input_fingerprint=input_contract.fingerprint)
         identity = dict(schema_version=SCHEMA, feature_contract=loader.contract.document,
                         metadata_provenance={k:loader.metadata[k] for k in ("selection_fingerprint", "split_plan_fingerprint", "path_audit_fingerprint")},
                         backend=backend.identity, model_names=list(names), model_specs=specs, options=options,

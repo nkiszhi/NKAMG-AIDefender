@@ -535,7 +535,8 @@ class BinjaExtractor:
             return CandidateCache().features(pe_path)
         if _disasm_backend() == "smda":
             from feature_extraction.smda_extract import SmdaExtractor
-            return SmdaExtractor(timeout=_env_int("CODEFENDER_SMDA_TIMEOUT", 120)).extract_de(pe_path)
+            from feature_extraction.backend import analysis_budget
+            return SmdaExtractor(timeout=max(30, analysis_budget())).extract_de(pe_path)
         self._ensure_bn()
         if self.bn is None:
             raise RuntimeError("BinaryNinja not available for D/E extraction")
@@ -773,8 +774,9 @@ for line in lines:
         if total == 0:
             return set(), {}
 
-        timeout = _env_int("CODEFENDER_SMDA_TIMEOUT",
-                            _env_int("CODEFENDER_DE_PER_FILE_TIMEOUT", 180))
+        # G10: 与服务端同一个分析预算（线上 600s，训练侧以前是 180s）
+        from feature_extraction.backend import analysis_budget
+        timeout = analysis_budget()
         workers = max(1, min(int(n_workers), total))
         ok_set, fail_reasons = set(), {}
         tasks = list(zip(pe_paths, npz_paths))
@@ -930,7 +932,9 @@ for line in lines:
         for i in range(total):
             task_q.put((pe_paths[i], bndb_paths[i], npz_paths[i]))
 
-        PER_FILE_TIMEOUT = _env_int("CODEFENDER_DE_PER_FILE_TIMEOUT", 180)   # 单文件超时 (秒)
+        # G10: 与服务端同一个分析预算
+        from feature_extraction.backend import analysis_budget
+        PER_FILE_TIMEOUT = analysis_budget()   # 单文件超时 (秒)
         WORKER_INIT_TIMEOUT = _env_int("CODEFENDER_DE_WORKER_INIT_TIMEOUT", 120)  # Worker 初始化超时
         MAX_RESTARTS_PER_SLOT = 200     # 单 slot 最大重启次数 (含主动重启)
         MAX_FILES_PER_WORKER = 500      # 每个 Worker 处理 N 个文件后主动重启 (防 BN 内存泄漏)

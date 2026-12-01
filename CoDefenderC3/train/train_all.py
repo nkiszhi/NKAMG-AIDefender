@@ -174,8 +174,44 @@ def collect_views_by_month(loader, months):
     return out
 
 
+class DimensionMismatchError(RuntimeError):
+    """同一视角在不同月份/不同 split 上维度不一致。
+
+    旧实现把列数少的矩阵**右侧补零**后拼接，结果看起来"可用"，实际是把
+    错位的特征当成了真实特征 —— 训练出来的权重没有意义。
+    现在直接失败：契约不一致必须先解决，而不是被补零掩盖。
+    """
+
+
+def assert_matrices_agree(matrices):
+    """多个矩阵（训练/选择/终评）之间的视角维度必须完全一致。
+
+    build_matrix 只在**一次调用内**校验各月份维度；跨 split 的宽度不一致
+    同样会让模型在终评集上吃错位特征，这里补上跨矩阵校验。
+    """
+    names = sorted(matrices)
+    if len(names) < 2:
+        return
+    widths = {}
+    for name in names:
+        for vn, matrix in (matrices[name] or {}).items():
+            widths.setdefault(vn, {})[name] = int(matrix.shape[1])
+    for vn, per in sorted(widths.items()):
+        distinct = set(per.values())
+        if len(distinct) > 1:
+            detail = ", ".join("%s=%d" % (k, v) for k, v in sorted(per.items()))
+            raise DimensionMismatchError(
+                "视角 %s 在不同 split 上维度不一致（%s）。"
+                "训练与评测必须使用同一份特征契约，请重建对应月份的 per_month 缓存。"
+                % (vn, detail))
+
+
 def build_matrix(loader, months, views):
-    """把多个月的视角拼成 (N, D) 矩阵 + y，并做维度对齐（列少则右侧补零）。"""
+    """把多个月的视角拼成 (N, D) 矩阵 + y。
+
+    维度必须逐月一致；不一致直接抛 :class:`DimensionMismatchError`，
+    不再右侧补零（旧行为会把错位特征伪装成可用数据）。
+    """
     chunks = {vn: [] for vn in views}
     ys = []
     for m in months:
@@ -202,15 +238,16 @@ def build_matrix(loader, months, views):
     y = np.concatenate(ys)
     mat = {}
     for vn, cs in chunks.items():
-        max_d = max(c.shape[1] for c in cs)
-        rows = []
-        for c in cs:
-            if c.shape[1] < max_d:
-                pad = np.zeros((c.shape[0], max_d - c.shape[1]), dtype=c.dtype)
-                rows.append(np.hstack([c, pad]))
-            else:
-                rows.append(c)
-        mat[vn] = np.vstack(rows)
+        dims = {int(c.shape[1]) for c in cs}
+        if len(dims) > 1:
+            detail = ", ".join("%s=%d" % (m, int(w))
+                               for m, w in sorted(zip(months, [c.shape[1] for c in chunks[vn]])))
+            raise DimensionMismatchError(
+                "视角 %s 在不同月份维度不一致（%s）。"
+                "契约错位必须先修复（重建该月份的 per_month 缓存），"
+                "不能用补零掩盖 —— 补零会让模型吃到错位的特征。"
+                % (vn, detail))
+        mat[vn] = np.vstack(cs)
     return mat, y
 
 
@@ -231,7 +268,8 @@ def torch_batch_size(input_dim):
 
 
 def train_torch_model(cls, kwargs, X, y, *, device, loss_kind, x_dtype,
-                      epochs, lr, patience, seed, warm_state=None, verbose=True):
+                      epochs, lr, patience, seed, warm_state=None, verbose=True,
+                      X_val=None, y_val=None):
     """自写训练循环：保存并恢复最优权重（修掉 ensemble.py 只记 loss 不恢复的缺陷）。"""
     import torch
     import torch.nn as nn
@@ -256,13 +294,24 @@ def train_torch_model(cls, kwargs, X, y, *, device, loss_kind, x_dtype,
 
     n = len(X_t)
     bs = torch_batch_size(X_t.shape[1] if X_t.ndim > 1 else 1)
-    n_val = min(max(n // 10, 1), max(n // 2, 1))
     g = torch.Generator().manual_seed(seed)
     perm0 = torch.randperm(n, generator=g)
-    val_idx, train_idx = perm0[:n_val], perm0[n_val:]
-    if len(train_idx) == 0:
+    # 早停验证集来源：优先用**外部 model_val**（独立月份/独立 split），
+    # 只有在没配置 model_val 时才退回训练集随机 10%。
+    # 随机切分会把同组近重复样本分到两侧，且把 test 的信息带进训练选择。
+    if X_val is not None and y_val is not None and len(y_val) > 0:
+        X_val_t = torch.tensor(X_val, dtype=torch.long if x_dtype == "long" else torch.float32)
+        y_val_t = torch.tensor(y_val, dtype=torch.float32)
         train_idx = perm0
-    X_val, y_val = X_t[val_idx], y_t[val_idx]
+        val_source = "model_val(external)"
+    else:
+        n_val = min(max(n // 10, 1), max(n // 2, 1))
+        val_idx, train_idx = perm0[:n_val], perm0[n_val:]
+        if len(train_idx) == 0:
+            train_idx = perm0
+        X_val_t, y_val_t = X_t[val_idx], y_t[val_idx]
+        val_source = "train-random-10%"
+    n_val = int(len(y_val_t))
 
     opt = torch.optim.Adam(model.parameters(), lr=lr)
     loss_fn = nn.BCELoss() if loss_kind == "bce" else nn.CrossEntropyLoss()
@@ -292,9 +341,9 @@ def train_torch_model(cls, kwargs, X, y, *, device, loss_kind, x_dtype,
         model.eval()
         v_sum, v_n = 0.0, 0
         with torch.no_grad():
-            for i in range(0, len(X_val), bs):
-                xvb = X_val[i:i + bs].to(device)
-                yvb = y_val[i:i + bs].to(device)
+            for i in range(0, len(X_val_t), bs):
+                xvb = X_val_t[i:i + bs].to(device)
+                yvb = y_val_t[i:i + bs].to(device)
                 vo = model(xvb)
                 if isinstance(vo, tuple):
                     vo = vo[0]
@@ -320,11 +369,12 @@ def train_torch_model(cls, kwargs, X, y, *, device, loss_kind, x_dtype,
     model.eval()
     return model, dict(warm_started=warm_started, best_val=best_val,
                        best_epoch=best_epoch, epochs_run=ep + 1,
-                       batch_size=bs, n_train=len(train_idx), n_val=n_val)
+                       batch_size=bs, n_train=len(train_idx), n_val=n_val,
+                       val_source=val_source)
 
 
 def train_one(mname, cfg, ens, X, y, *, mode, device, epochs, lr,
-              patience, seed):
+              patience, seed, X_val=None, y_val=None):
     """训练单个子模型，返回 (model, info)。"""
     from model_registry import PYTORCH, NUMPY
     from models.ensemble import _input_dtype
@@ -367,7 +417,8 @@ def train_one(mname, cfg, ens, X, y, *, mode, device, epochs, lr,
         model, info = train_torch_model(
             cls, kwargs, Xn, y, device=device, loss_kind=cfg["loss"],
             x_dtype=_input_dtype(mname), epochs=epochs, lr=lr,
-            patience=patience, seed=seed, warm_state=warm_state)
+            patience=patience, seed=seed, warm_state=warm_state,
+            X_val=X_val, y_val=y_val)
         info.update(engine="pytorch",
                     input_dim=int(Xn.shape[1]) if "input_dim" in kwargs else None,
                     actual_kwargs=dict(kwargs),
@@ -430,6 +481,7 @@ def save_ensemble_preserving(ens, path, extra_state=None, special_models=None):
         "weights": ens._weights,
         "view_indices": ens._view_indices,
         "model_kwargs": ens._actual_kwargs,
+        "decision_bundle": getattr(ens, "_decision_bundle", None),
         "models": {},
     }
     for mname, model in ens._models.items():
@@ -548,6 +600,15 @@ def main(argv=None):
     ap.add_argument("--force", action="store_true",
                     help="构建：输出目录非空也继续（不删已有特征缓存，同路径命中跳过）")
     ap.add_argument("--weighting", choices=["equal", "auc"], default="equal")
+    ap.add_argument("--decision-threshold", type=float, default=0.5,
+                    help="决策包阈值（线上判定恶意用）。默认 0.5；低 FPR 发布请显式指定。")
+    ap.add_argument("--decision-calibrate", default="none",
+                    choices=["none", "platt", "isotonic"],
+                    help="在 model_val 上拟合的概率校准器（只改概率刻度，不改排序）")
+    ap.add_argument("--decision-allowlist", default="trained",
+                    choices=["trained", "all"],
+                    help="trained = 只有本轮训练过的模型可以投票（默认）；"
+                         "all = 视角有数据的模型全部投票")
     ap.add_argument("--threshold-grid", default="0.3,0.4,0.5,0.6,0.7,0.8")
     ap.add_argument("--preserve-extra-keys", dest="preserve_extra_keys",
                     action="store_true", default=True,
@@ -774,6 +835,30 @@ def main(argv=None):
         print("[X] 训练矩阵为空。")
         return 1
     N = len(y_tr)
+
+    # ── 显式 split 角色：model_val / calibration / test ────────────────
+    # 旧流程只有 train/eval 两段：eval 里既算权重又找阈值，还当最终指标，
+    # 等于在同一份数据上既选又评。有角色映射时严格分离。
+    model_val_months = list(getattr(loader, "model_val_months", []) or [])
+    calibration_months = list(getattr(loader, "calibration_months", []) or [])
+    test_months = list(getattr(loader, "test_months", []) or [])
+    views_mv, y_mv = (build_matrix(loader, model_val_months, ds_views)
+                      if model_val_months else ({}, np.array([])))
+    views_cal, y_cal = (build_matrix(loader, calibration_months, ds_views)
+                        if calibration_months else ({}, np.array([])))
+    views_te, y_te = (build_matrix(loader, test_months, ds_views)
+                      if test_months else ({}, np.array([])))
+    if len(y_mv):
+        print("  model_val 矩阵: %d 样本 (恶 %d / 良 %d)"
+              % (len(y_mv), int((y_mv == 1).sum()), int((y_mv == 0).sum())))
+    if len(y_cal):
+        print("  calibration 矩阵: %d 样本" % len(y_cal))
+    if len(y_te):
+        print("  test 矩阵: %d 样本 (恶 %d / 良 %d)"
+              % (len(y_te), int((y_te == 1).sum()), int((y_te == 0).sum())))
+    if not len(y_mv):
+        print("  [警告] 未配置 model_val → 早停退回训练集随机 10%%（不保组完整性），"
+              "且权重/阈值将在留出集上选，评测口径不严格。")
     print("  训练: %d 样本 (恶 %d / 良 %d) × %d 视角"
           % (N, int((y_tr == 1).sum()), int((y_tr == 0).sum()), len(views_tr)))
     for vn in sorted(views_tr):
@@ -832,7 +917,9 @@ def main(argv=None):
             model, info = train_one(
                 mname, cfg, ens, views_tr[vn], y_tr, mode=args.mode,
                 device=device, epochs=args.epochs, lr=lr, patience=args.patience,
-                seed=args.seed)
+                seed=args.seed,
+                X_val=(views_mv.get(vn) if len(y_mv) else None),
+                y_val=(y_mv if len(y_mv) else None))
         except Exception as e:
             n_fail += 1
             print("%s 失败: %s: %s" % (tag, type(e).__name__, e))
@@ -874,41 +961,75 @@ def main(argv=None):
           % (len(active), ens.K))
 
     views_ev, y_ev = build_matrix(loader, loader.eval_months, ds_views)
-    metrics = {}
-    if views_ev and len(y_ev):
-        print("  评估集: %d 样本 (恶 %d / 良 %d)"
-              % (len(y_ev), int((y_ev == 1).sum()), int((y_ev == 0).sum())))
-        preds_ev, scores_ev = ens.predict_all(views_ev)
 
-        print("\n  %-24s %-8s %-8s %-8s" % ("模型", "AUC", "训练AUC", "状态"))
+    # 训练 / 选择 / 终评 三个 split 的视角维度必须一致（否则终评吃错位特征）
+    assert_matrices_agree({"train": views_tr, "model_val": views_mv,
+                            "calibration": views_cal, "test": views_te,
+                            "eval": views_ev})
+    metrics = {}
+
+    # ── 选择集 vs 终评集 ────────────────────────────────────────────────
+    # 选择集（权重/阈值/早停）：model_val > calibration > 旧 eval
+    # 终评集（最终指标）：独立 test；没有独立 test 时退回选择集并显式告警
+    if len(y_mv):
+        views_sel, y_sel, sel_name = views_mv, y_mv, "model_val"
+    elif len(y_cal):
+        views_sel, y_sel, sel_name = views_cal, y_cal, "calibration"
+    else:
+        views_sel, y_sel, sel_name = views_ev, y_ev, "eval(未与 test 隔离)"
+    if len(y_te):
+        views_fin, y_fin, fin_name = views_te, y_te, "test"
+    else:
+        views_fin, y_fin, fin_name = views_sel, y_sel, sel_name + "（无独立 test）"
+    print("  选择集(%s): %d 样本   终评集(%s): %d 样本"
+          % (sel_name, len(y_sel), fin_name, len(y_fin)))
+
+    if views_sel and len(y_sel):
+        print("  评估集: %d 样本 (恶 %d / 良 %d)"
+              % (len(y_sel), int((y_sel == 1).sum()), int((y_sel == 0).sum())))
+        preds_ev, scores_ev = ens.predict_all(views_sel)
+        preds_fin, scores_fin = ens.predict_all(views_fin)
+
+        print("\n  %-24s %-8s %-8s %-8s" % ("模型", "选择集AUC", "终评集AUC", "训练AUC"))
         preds_tr_all = None
         if len(views_tr):
             preds_tr_all, scores_tr_all = ens.predict_all(views_tr)
         per_model = {}
         for k in active:
             mname = ens._model_names[k]
-            a_ev = auc_safe(y_ev, scores_ev[:, k])
+            a_ev = auc_safe(y_sel, scores_ev[:, k])
+            a_fin = auc_safe(y_fin, scores_fin[:, k])
             a_tr = (auc_safe(y_tr, scores_tr_all[:, k])
                     if preds_tr_all is not None else float("nan"))
-            per_model[mname] = {"auc_eval": a_ev, "auc_train": a_tr,
+            per_model[mname] = {"auc_eval": a_ev, "auc_final": a_fin,
+                                "auc_train": a_tr,
                                 "mean_score": float(np.mean(scores_ev[:, k]))}
-            print("  %-24s %-8.4f %-8.4f %s"
-                  % (mname, a_ev, a_tr,
-                     "★" if np.isfinite(a_ev) and a_ev >= 0.9 else ""))
+            print("  %-24s %-8.4f %-8.4f %-8.4f %s"
+                  % (mname, a_ev, a_fin, a_tr,
+                     "★" if np.isfinite(a_fin) and a_fin >= 0.9 else ""))
 
-        # 加权方式
+        # 可投票槽位：排除 special/skip（predict_all 会给它们填 0.5 常量）
+        valid_mask = ens.valid_model_mask()
+        votable = [k for k in active if valid_mask[k]]
+        if not votable:
+            print("  [X] 没有可投票的模型槽位。")
+            return 1
+
+        # 加权方式（权重只在**选择集**上拟合，不看 test）
         if args.weighting == "auc":
             w = np.zeros(ens.K, dtype=np.float64)
-            for k in active:
+            for k in votable:
                 a = per_model[ens._model_names[k]]["auc_eval"]
                 w[k] = max(0.0, (a - 0.5)) ** 2 if np.isfinite(a) else 0.0
             if w.sum() <= 0:
-                w = np.zeros(ens.K); w[active] = 1.0 / len(active)
+                w = np.zeros(ens.K); w[votable] = 1.0 / len(votable)
             else:
                 w = w / w.sum()
         else:
             w = np.zeros(ens.K, dtype=np.float64)
-            w[active] = 1.0 / len(active)
+            w[votable] = 1.0 / len(votable)
+        print("  集成权重拟合集: %s（test 未参与），可投票槽位 %d/%d"
+              % (sel_name, len(votable), len(active)))
 
         thrs = [float(x) for x in args.threshold_grid.split(",") if x.strip()]
         def eval_set(yy, sc, label):
@@ -924,16 +1045,90 @@ def main(argv=None):
                   % ("", rows05["f1"], rows05["fpr"], rows05["acc"]))
             return dict(auc=auc, sweep=rows, best=best, at_0p5=rows05)
 
-        metrics["ensemble_active_w"] = eval_set(y_ev, scores_ev, "[有效模型] 评估")
+        # ── 决策包：权重/白名单/阈值/校准/降级/特征契约 一并版本化 ──────
+        from engine.decision_policy import build_bundle, fit_platt
+        from feature_extraction.backend import analysis_budget as _effective_analysis_budget
+        from feature_extraction.backend import current_backend as _effective_backend
+        decision_models = ([ens._model_names[k] for k in votable]
+                           if args.decision_allowlist == "trained"
+                           else [ens._model_names[k] for k in active])
+        decision_weights = {ens._model_names[k]: float(w[k]) for k in votable
+                            if w[k] > 0}
+        raw_sel = (scores_ev * w[None, :]).sum(axis=1)
+        calibrator = None
+        if args.decision_calibrate != "none":
+            fit = fit_platt
+            calibrator = fit(raw_sel.tolist(), y_sel.tolist())
+            if calibrator is None:
+                print("  [警告] %s 校准拟合失败（样本不足或标签单一），本次不启用校准"
+                      % args.decision_calibrate)
+            else:
+                print("  校准器: %s（在 %s 上拟合，test 未参与）"
+                      % (calibrator.get("method", calibrator.get("type")), sel_name))
+        # 严格决策文档（decision-policy-v1）：权重已归一化、比较符固定 strict_gt。
+        bundle = build_bundle(
+            model_names=list(ens._model_names),
+            weights={ens._model_names[k]: float(w[k]) for k in range(ens.K)},
+            model_allowlist=decision_models,
+            threshold=float(args.decision_threshold),
+            calibrator=calibrator,
+            missing_model_policy="renormalize",
+        )
+        ens._weights = w
+        policy = ens.set_decision_bundle(bundle)
+        # 训练侧上下文单独存：严格的决策文档只允许 7 个键，装不下这些。
+        ens._decision_context = {
+            "version": "train_all/%s" % run_id,
+            "feature_contract": {
+                # 记录**生效值**而不是原始环境变量：默认预算 600s 时环境变量可能是空的，
+                # 记原始值会让发布校验误判"训练与服务端不一致"。
+                "backend": _effective_backend(),
+                "feature_schema": os.environ.get("CODEFENDER_FEATURE_SCHEMA", ""),
+                "mask_views": os.environ.get("CODEFENDER_MASK_VIEWS", ""),
+                "analysis_timeout": _effective_analysis_budget(),
+                "selection_set": sel_name,
+                "threshold_source": ("explicit" if args.decision_threshold != 0.5
+                                     else "default-0.5"),
+            },
+        }
+        print("  决策包: schema=%s 白名单=%d 权重=%d 阈值=%.3f 校准=%s 指纹=%s"
+              % (bundle["schema_version"], len(decision_models),
+                 len(decision_weights), bundle["threshold"],
+                 "是" if calibrator else "否", policy.fingerprint[:12]))
+
+        def policy_eval_set(yy, sc, label):
+            """用**线上同一个 DecisionPolicy** 复算，保证离线口径=线上口径。"""
+            idx = [k for k in range(ens.K) if valid_mask[k]]
+            raw = (sc[:, idx] * w[None, idx]).sum(axis=1) / max(w[idx].sum(), 1e-12)
+            cal = np.asarray([policy.calibrate_score(float(v)) for v in raw], dtype=float)
+            auc = auc_safe(yy, cal)
+            rows = [f1_at(yy, cal, t) for t in thrs]
+            best = max(rows, key=lambda r: r["f1"])
+            at_thr = f1_at(yy, cal, policy.document["threshold"])
+            print("  %-22s [policy] AUC=%.4f 阈值=%.3f F1=%.4f FPR=%.4f 召回=%.4f"
+                  % (label, auc, policy.document["threshold"], at_thr["f1"],
+                     at_thr["fpr"], at_thr["rec"]))
+            return dict(auc=auc, sweep=rows, best=best, at_threshold=at_thr,
+                        threshold=policy.document["threshold"],
+                        applied=dict(policy.summary()))
+
+        metrics["decision_policy"] = policy_eval_set(
+            y_fin, scores_fin, "[决策包] %s" % fin_name)
+        metrics["ensemble_active_w"] = eval_set(y_fin, scores_fin,
+                                                "[有效模型] %s" % fin_name)
+        metrics["ensemble_active_w_selection"] = eval_set(y_sel, scores_ev,
+                                                        "[有效模型] %s" % sel_name)
         metrics["ensemble_active_w_train"] = eval_set(y_tr, scores_tr_all, "[有效模型] 训练")
+        metrics["selection_set"] = sel_name
+        metrics["final_set"] = fin_name
 
         # 基线口径对照：全部 K 个模型等权（含 0.5 常量填充）
         w_all = np.ones(ens.K) / ens.K
-        ens_all = (scores_ev * w_all[None, :]).sum(axis=1)
+        ens_all = (scores_fin * w_all[None, :]).sum(axis=1)
         metrics["ensemble_all_k"] = dict(
-            auc=auc_safe(y_ev, ens_all), **f1_at(y_ev, ens_all, 0.5))
+            auc=auc_safe(y_fin, ens_all), **f1_at(y_fin, ens_all, 0.5))
         print("  %-22s AUC=%.4f  @0.5: F1=%.4f FPR=%.3f  ← 含 0.5 填充的基线口径"
-              % ("[全 K 等权] 评估", metrics["ensemble_all_k"]["auc"],
+              % ("[全 K 等权] %s" % fin_name, metrics["ensemble_all_k"]["auc"],
                  metrics["ensemble_all_k"]["f1"], metrics["ensemble_all_k"]["fpr"]))
         metrics["per_model"] = per_model
     else:

@@ -81,13 +81,15 @@ def class_identity(cls):
 class ModelInputContract:
     _raw: bytes
     fingerprint: str
+    _normalizers: dict
 
     def __init__(self,document):
         import json
         try: doc=json.loads(canonical(document))
         except (TypeError,ValueError) as error: raise ContractError("finite input-contract JSON required") from error
-        if (not isinstance(doc,dict) or set(doc)!={"schema_version","feature_contract","model_names","models","packages","implementation_revision"}
-                or doc["schema_version"]!=SCHEMA):
+        required_keys={"schema_version","feature_contract","model_names","models","packages","implementation_revision"}
+        if (not isinstance(doc,dict) or not required_keys.issubset(doc)
+                or set(doc)-required_keys-{"normalization"} or doc["schema_version"]!=SCHEMA):
             raise ContractError("explicit model-input-contract-v1 required")
         feature=FeatureContract(doc["feature_contract"])
         doc["feature_contract"]=feature.document
@@ -135,9 +137,51 @@ class ModelInputContract:
             if "input_dim" in spec["constructor"] and (type(spec["constructor"]["input_dim"]) is not int
                     or spec["constructor"]["input_dim"]!=feature.view_dimension(spec["view"])):
                 raise ContractError("constructor input_dim differs from frozen view")
+        normalizers={}
+        normalization=doc.get("normalization")
+        if normalization is not None:
+            if not isinstance(normalization,dict) or not normalization:
+                raise ContractError("view normalisation section required")
+            import base64
+            for view,entry in normalization.items():
+                if (not isinstance(view,str) or view not in feature.view_names
+                        or not isinstance(entry,dict) or set(entry)!={"count","mean","scale","clip"}):
+                    raise ContractError("complete per-view normalisation required: "+str(view))
+                if (isinstance(entry["clip"], bool) or not isinstance(entry["clip"], (int, float))
+                        or not np.isfinite(entry["clip"]) or entry["clip"] <= 0):
+                    raise ContractError("normalisation clip must be a positive finite number: "+view)
+                if type(entry["count"]) is not int or entry["count"]<=0:
+                    raise ContractError("normalisation row count required: "+view)
+                try:
+                    mean=np.frombuffer(base64.b64decode(entry["mean"],validate=True),dtype=np.float32)
+                    scale=np.frombuffer(base64.b64decode(entry["scale"],validate=True),dtype=np.float32)
+                except Exception as error:
+                    raise ContractError("normalisation payload is not valid float32 base64: "+view) from error
+                dimension=feature.view_dimension(view)
+                if mean.shape!=(dimension,) or scale.shape!=(dimension,):
+                    raise ContractError("normalisation length differs from the frozen view: "+view)
+                if not np.isfinite(mean).all() or not np.isfinite(scale).all() or (scale<=0).any():
+                    raise ContractError("normalisation statistics must be finite with a positive scale: "+view)
+                normalizers[view]=(mean,scale,float(entry["clip"]))
         raw=canonical(doc)
         object.__setattr__(self,"_raw",raw)
         object.__setattr__(self,"fingerprint",hashlib.sha256(raw).hexdigest())
+        object.__setattr__(self,"_normalizers",normalizers)
+
+    def with_normalization(self,normalization):
+        """A copy of this contract with per-view standardisation attached.
+
+        The scaler is part of the contract, so the training side and the
+        serving side apply exactly the same transform: the statistics travel
+        with the artefact instead of being recomputed anywhere.
+        """
+        document=self.document
+        document["normalization"]=normalization
+        return ModelInputContract(document)
+
+    def normalizer(self,view):
+        """The (mean, scale, clip) triple of a view, or None when it is not standardised."""
+        return self._normalizers.get(view)
 
     @property
     def document(self):
@@ -198,7 +242,15 @@ class ModelInputContract:
 
     def prepare(self,name,value,*,batch):
         spec=self.spec(name)
-        return self.feature_contract.validate_view(spec["view"],value,batch=batch)
+        view=spec["view"]
+        value=self.feature_contract.validate_view(view,value,batch=batch)
+        scaler=self._normalizers.get(view)
+        if scaler is not None:
+            mean,scale,clip=scaler
+            value=np.clip((value-mean)/scale,-clip,clip)
+            if not np.isfinite(value).all():
+                raise ContractError("standardised view is not finite: "+view)
+        return value
 
     def transform_features(self,bundle,views=None):
         feature=self.feature_contract

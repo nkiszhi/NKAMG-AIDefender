@@ -91,7 +91,13 @@ class MultiModelEnsemble:
         self._weights = None
         self._actual_kwargs = {}
         self._decision_policy = None
+        self._fusion_policy = None
         self._input_contract = None
+        # 版本化决策包（allowlist/权重/阈值/校准/降级/特征契约）。
+        # 没有该键的旧 pkl 走 legacy 等权口径，由 DecisionPolicy 显式标注。
+        self._decision_bundle = None
+        # 训练侧上下文（版本、特征契约、选择集），与严格的决策文档分开存。
+        self._decision_context = None
 
         idx = 0
         for vname, mnames in self.view_groups.items():
@@ -504,10 +510,37 @@ class MultiModelEnsemble:
             raise
         return self
 
+    def decision_policy(self):
+        """The shared DecisionPolicy for this ensemble.
+
+        Built from the versioned decision bundle when the ensemble carries one,
+        otherwise from the saved per-model weights.  A malformed bundle raises at
+        first use instead of silently degrading the served verdict.
+        """
+        if self._decision_policy is None:
+            from engine.decision_policy import DecisionPolicy, for_ensemble
+            if self._decision_bundle is not None:
+                self._decision_policy = DecisionPolicy(self._decision_bundle,
+                                                       fusion=self._fusion_policy)
+            else:
+                self._decision_policy = for_ensemble(self)
+        return self._decision_policy
+
+    def set_decision_bundle(self, bundle):
+        """Attach a versioned decision policy document (validated eagerly)."""
+        from engine.decision_policy import DecisionPolicy, PolicyError
+        policy = DecisionPolicy(bundle, fusion=self._fusion_policy)
+        if not set(policy.model_names).issubset(self._model_names):
+            raise PolicyError("decision bundle references models outside this ensemble")
+        self._decision_bundle = bundle
+        self._decision_policy = policy
+        return policy
+
     def set_decision_policy(self, document):
         """Install validated decision math only; not a model/input deployment approval."""
         from engine.decision_policy import DecisionPolicy, PolicyError
-        policy = document if isinstance(document,DecisionPolicy) else DecisionPolicy(document)
+        policy = document if isinstance(document,DecisionPolicy) else DecisionPolicy(
+            document, fusion=self._fusion_policy)
         if not set(policy.model_names).issubset(self._model_names):
             raise PolicyError("policy references models outside this ensemble")
         if getattr(self, "_input_contract", None) is not None:
@@ -515,6 +548,20 @@ class MultiModelEnsemble:
                 raise PolicyError("fixed input and decision allowlists must match exactly")
             self._weights = np.asarray(policy.document["weights"], dtype=np.float64)
         self._decision_policy = policy
+
+    def set_fusion_policy(self, document):
+        """Attach the frozen fusion rule (``fusion-policy-v1``) to the decision."""
+        from engine.decision_policy import DecisionPolicy, PolicyError
+        from engine.fusion_policy import FusionPolicy
+        fusion = document if isinstance(document, FusionPolicy) else FusionPolicy.from_document(document)
+        unknown = set(fusion.model_names) - set(self._model_names)
+        if unknown:
+            raise PolicyError("fusion policy references models outside this ensemble")
+        self._fusion_policy = fusion
+        current = self._decision_policy.document if self._decision_policy is not None else self._decision_bundle
+        if current is not None:
+            self._decision_policy = DecisionPolicy(current, fusion=fusion)
+        return fusion
 
     def decide(self, scores, *, statuses, weights=None):
         from engine.decision_policy import for_ensemble
@@ -600,6 +647,9 @@ class MultiModelEnsemble:
             "model_types": self._model_types,
             "weights": self._weights,
             "decision_policy": self._decision_policy.document if self._decision_policy is not None else None,
+            "fusion_policy": self._fusion_policy.document if self._fusion_policy is not None else None,
+            "decision_bundle": self._decision_bundle,
+            "decision_context": self._decision_context,
             "view_indices": self._view_indices,
             "model_kwargs": self._actual_kwargs,
             "models": {},
@@ -623,16 +673,20 @@ class MultiModelEnsemble:
         with open(path, "rb") as f:
             state = pickle.load(f)
 
-        from models.input_contract import ARTIFACT_SCHEMA
-        from engine.feature_contract import ContractError
         if not isinstance(state, dict):
-            raise ContractError("ensemble state dictionary required")
-        if state.get("schema_version") == ARTIFACT_SCHEMA:
-            from models.contract_serialization import load_contract_ensemble
-            return load_contract_ensemble(cls, state, expected_input_contract)
-        if "schema_version" in state:
+            raise ValueError("ensemble state dictionary required")
+        # 契约产物才需要契约模块。legacy 产物（没有 schema_version）走旧路径，
+        # 不依赖尚未提交的 input_contract / contract_serialization —— 否则
+        # 任何集成都加载不了。
+        if state.get("schema_version"):
+            from models.input_contract import ARTIFACT_SCHEMA
+            from engine.feature_contract import ContractError
+            if state.get("schema_version") == ARTIFACT_SCHEMA:
+                from models.contract_serialization import load_contract_ensemble
+                return load_contract_ensemble(cls, state, expected_input_contract)
             raise ContractError("unknown/non-runtime artifact schema; no legacy fallback")
         if expected_input_contract is not None or allow_legacy is not True:
+            from engine.feature_contract import ContractError
             raise ContractError("legacy artifact has no expected frozen input contract")
 
         available_views = state.get("available_views", state.get("view_keys", []))
@@ -677,6 +731,12 @@ class MultiModelEnsemble:
 
         if state.get("decision_policy") is not None:
             ens.set_decision_policy(state["decision_policy"])
+        bundle = state.get("decision_bundle")
+        if bundle:
+            ens.set_decision_bundle(bundle)
+        if state.get("fusion_policy") is not None:
+            ens.set_fusion_policy(state["fusion_policy"])
+        ens._decision_context = state.get("decision_context")
         ens._fitted = True
         return ens
 

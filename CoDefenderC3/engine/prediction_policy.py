@@ -251,7 +251,14 @@ def _format_model_result(
         "DecisionThreshold": document["threshold"],
         "DecisionComparator": document["comparator"],
         "AggregatedModels": row_decision["aggregated_models"],
-        "ExcludedModels": row_decision["excluded_models"],
+        # ExcludedModels 报告的是**为什么**这个模型没投票：优先用记录里的 reason
+        # （人可读，例如 "analysis failed" / "model_pipeline_skipped"），
+        # 决策层给出的策略级排除（not_in_policy_allowlist 等）作为补充。
+        "ExcludedModels": {
+            **dict(row_decision["excluded_models"]),
+            **{item["model"]: item.get("reason", item.get("status"))
+               for item in per_model if item.get("status") != "ok"},
+        },
         "PolicyFingerprint": policy.fingerprint,
         "SelectedModels": list(policy.model_names),
         "EffectiveWeights": row_decision["effective_weights"],

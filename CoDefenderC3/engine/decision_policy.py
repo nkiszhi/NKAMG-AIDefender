@@ -65,8 +65,9 @@ class DecisionPolicy:
     model_names: tuple[str, ...]
     _weights: np.ndarray = field(repr=False, compare=False)
     fingerprint: str
+    _fusion: object = field(default=None, repr=False, compare=False)
 
-    def __init__(self, document):
+    def __init__(self, document, fusion=None):
         try:
             raw = json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
             doc = json.loads(raw)
@@ -103,6 +104,7 @@ class DecisionPolicy:
         object.__setattr__(self, "model_names", selected)
         object.__setattr__(self, "_weights", ws)
         object.__setattr__(self, "fingerprint", hashlib.sha256(raw).hexdigest())
+        object.__setattr__(self, "_fusion", fusion)
 
     @property
     def document(self):
@@ -179,6 +181,14 @@ class DecisionPolicy:
         calibrated = np.full(count, np.nan, np.float64)
         pred = np.full(count, -1, np.int32)  # explicit undecidable, never a benign vote
         raw[usable] = (selected_values[usable] * normalized[usable]).sum(axis=1)
+        # The optional fusion rule replaces the weighted mean, but only for the
+        # rows that carry every model: a missing model would silently change
+        # the meaning of the quantile map and the stacker.
+        fused = np.zeros(count, dtype=bool)
+        if self._fusion is not None:
+            fused = usable & complete
+            if fused.any():
+                raw[fused] = self._fusion.fuse(selected_values[fused], self.model_names)
         calibrated[usable] = self.calibrate(np.clip(raw[usable],0,1))
         pred[usable] = apply_threshold(calibrated[usable], doc["threshold"])
         rows = []
@@ -192,6 +202,9 @@ class DecisionPolicy:
                              observed_models=observed, aggregated_models=contributing, excluded_models=excluded,
                              effective_weights={n:float(normalized[i,j]) for j,n in enumerate(self.model_names) if available[i,j]},
                              coverage=float(available[i].mean()), degraded=not bool(complete[i]),
+                             fusion_method=(self._fusion.document.get("method") if self._fusion is not None else None),
+                             fusion_fingerprint=(self._fusion.fingerprint if self._fusion is not None else None),
+                             fusion_applied=bool(fused[i]),
                              missing_model_policy=doc["missing_model_policy"], threshold=doc["threshold"],
                              comparator=doc["comparator"], calibrator=doc["calibrator"],
                              calibration_profile_status="full_coverage_not_certified" if complete[i] else "unverified_renormalized_profile"))
@@ -214,6 +227,76 @@ class DecisionPolicy:
                         calibrator={"method":"identity"},missing_model_policy=missing_model_policy))
 
 
+
+# ═══════════════════════════════════════════════════════════
+#  trainer-side helpers: build a strict document / fit a calibrator
+# ═══════════════════════════════════════════════════════════
+
+def build_bundle(*,
+                 model_names=None,
+                 weights=None,
+                 model_allowlist=None,
+                 threshold=0.5,
+                 comparator="strict_gt",
+                 calibrator=None,
+                 missing_model_policy="renormalize"):
+    """Build a ``decision-policy-v1`` document.
+
+    The strict document has exactly seven keys, so the training-side extras
+    (version, feature contract) travel next to it rather than inside it.
+    ``model_allowlist`` models get weight 0 - they can never cast a vote.
+    """
+    names = list(model_names or [])
+    lookup = dict(weights or {})
+    if not names:
+        names = sorted(lookup)
+    if not names:
+        raise PolicyError("build_bundle needs model_names")
+    unknown = sorted(n for n in lookup if n not in set(names))
+    if unknown:
+        raise PolicyError("weights reference unknown models: " + ", ".join(unknown))
+    aligned = [float(lookup.get(name, 0.0)) for name in names]
+    if model_allowlist is not None:
+        allowed = set(model_allowlist)
+        unknown = sorted(allowed - set(names))
+        if unknown:
+            raise PolicyError("model_allowlist references unknown models: " + ", ".join(unknown))
+        aligned = [w if n in allowed else 0.0 for n, w in zip(names, aligned)]
+    total = sum(aligned)
+    if total <= 0:
+        raise PolicyError("decision policy needs at least one positive weight")
+    document = dict(schema_version=SCHEMA, model_names=list(names),
+                    weights=[w / total for w in aligned], threshold=float(threshold),
+                    comparator=comparator,
+                    calibrator=dict(calibrator) if calibrator else {"method": "identity"},
+                    missing_model_policy=missing_model_policy)
+    DecisionPolicy(document)          # fail fast on the strict rules
+    return document
+
+
+def fit_platt(scores, labels, epsilon=1e-6):
+    """Fit a ``platt_logit`` calibrator (logit-space logistic fit).
+
+    The contract requires an increasing calibrator, so a non-monotone fit is
+    rejected rather than silently flipped.
+    """
+    try:
+        import numpy as np
+        from sklearn.linear_model import LogisticRegression
+    except Exception:
+        return None
+    y = np.asarray(labels, dtype=int)
+    if len(set(y.tolist())) < 2 or len(y) < 10:
+        return None
+    raw = np.clip(np.asarray(scores, dtype=float), epsilon, 1.0 - epsilon)
+    z = np.log(raw) - np.log1p(-raw)
+    model = LogisticRegression(max_iter=1000).fit(z.reshape(-1, 1), y)
+    slope = float(model.coef_[0][0])
+    if slope <= 0:
+        return None
+    return {"method": "platt_logit", "slope": slope,
+            "intercept": float(model.intercept_[0]), "epsilon": float(epsilon)}
+
 def apply_threshold(scores, threshold, *, comparator="strict_gt"):
     """One strict threshold comparator for selection, offline and HTTP decisions."""
     values = array(scores)
@@ -231,10 +314,11 @@ def for_ensemble(ensemble, *, weights=None):
     """
     fixed = getattr(ensemble,"_decision_policy",None)
     registered = names(list(ensemble._model_names))
+    fusion = getattr(ensemble, "_fusion_policy", None)
     if fixed is not None:
         if weights is not None:
             raise PolicyError("fixed policy forbids ad-hoc weight overrides")
-        policy = fixed if isinstance(fixed,DecisionPolicy) else DecisionPolicy(fixed)
+        policy = fixed if isinstance(fixed,DecisionPolicy) else DecisionPolicy(fixed, fusion=fusion)
         if not set(policy.model_names).issubset(registered):
             raise PolicyError("policy refers to models outside ensemble registry")
         return policy
@@ -247,7 +331,8 @@ def for_ensemble(ensemble, *, weights=None):
         raise PolicyError("legacy ensemble weights must be finite, nonnegative and nonzero")
     ws = ws.astype(np.float64)/ws.sum()
     return DecisionPolicy(dict(schema_version=SCHEMA,model_names=list(registered),weights=ws.tolist(),threshold=.5,
-                               comparator="strict_gt",calibrator={"method":"identity"},missing_model_policy="renormalize"))
+                               comparator="strict_gt",calibrator={"method":"identity"},missing_model_policy="renormalize"),
+                          fusion=fusion)
 
 
 def decide_records(ensemble, records):

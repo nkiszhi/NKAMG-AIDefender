@@ -37,7 +37,12 @@ class TrainingTests(unittest.TestCase):
         with patch.dict(os.environ, {"CODEFENDER_NON_MALGRAPH_IR": "0"}):
             loader = PELoader(self.temp.name)
             self.assertFalse(loader._ir_candidate)
-            self.assertEqual(loader.cache_dir, str(Path(self.temp.name) / ".cache"))
+            # 主线缓存不再直接落在 .cache 下：G7 之后按特征契约分命名空间，
+            # 但**绝不能**落到 IR 候选命名空间里（那套特征与主线不等价）。
+            self.assertNotIn("non-malgraph-ir-v1", loader.cache_dir)
+            self.assertTrue(loader.cache_dir.startswith(
+                str(Path(self.temp.name) / ".cache")))
+            self.assertRegex(os.path.basename(loader.cache_dir), r"^main-")
 
     def test_candidate_cache_path_tracks_content_and_namespace(self):
         with patch.dict(os.environ, {"CODEFENDER_NON_MALGRAPH_IR": "1"}), patch("feature_extraction.ir_cache.namespace", return_value=self.meta):

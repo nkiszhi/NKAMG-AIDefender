@@ -266,20 +266,49 @@ class PELoader:
         from feature_extraction.ir_cache import enabled, namespace, digest, FEATURE_SCHEMA
         self._ir_candidate = enabled()
         self._ir_namespace = namespace() if self._ir_candidate else None
+        # ── 特征契约 (G7) ────────────────────────────────────────────────
+        # 契约采用上游的 retrain-features-v1 文档（engine.feature_contract）：
+        # 后端与版本、分析预算、提取器修订、包版本、每特征 shape/dtype、
+        # 每视图有序特征与**显式掩码**。缓存命名空间 = 契约指纹 ⇒ 契约变了就
+        # 换一个目录，旧缓存留在原地不再被使用，而不是被静默复用。
+        from feature_extraction.cache_contract import (contract, namespace_prefix,
+                                                      sample_cache_key)
+        from feature_extraction.view_masking import apply_view_mask
+        self._contract = contract()
+        self._contract_id = self._contract.fingerprint
+        self._content_hashes = {}
         if self._ir_candidate:
             self.cache_dir = os.path.join(self.cache_dir, "non-malgraph-ir-v1",
                                           digest(dict(self._ir_namespace, feature_schema=FEATURE_SCHEMA)))
+        else:
+            self.cache_dir = os.path.join(self.cache_dir, namespace_prefix())
         self._sample_cache = os.path.join(self.cache_dir, "per_sample")
         self._bndb_cache = os.path.join(self.cache_dir, "bndb")
         self._month_cache = os.path.join(self.cache_dir, "per_month")
 
+    def _contract_masked(self, view_name):
+        """The features this contract masks in one view."""
+        spec = self._contract.document.get("views", {}).get(view_name) or {}
+        return list(spec.get("masked_features", []))
+
     def load(self):
         print(f"[PELoader] 扫描 {self.data_dir}")
+        if not self._ir_candidate:
+            backend = self._contract.document["backend"]
+            masked = {name: spec["masked_features"]
+                      for name, spec in self._contract.document["views"].items()
+                      if spec["masked_features"]}
+            print(f"[PELoader] 特征契约: {self._contract_id[:16]} "
+                  f"后端={backend['name']}({backend['version']}) "
+                  f"schema={self._contract.document['schema_version']} "
+                  f"掩码={masked or '无'}")
+            print(f"[PELoader] 缓存命名空间: {os.path.basename(self.cache_dir)}")
         self.samples = discover_samples(self.data_dir)
         if not self.samples:
             raise RuntimeError(f"未在 {self.data_dir} 中发现任何PE样本")
 
         meta_path = os.path.join(self.data_dir, "metadata.json")
+        meta = {}
         if os.path.exists(meta_path):
             with open(meta_path, encoding="utf-8") as f:
                 meta = json.load(f)
@@ -290,9 +319,34 @@ class PELoader:
         assign_months(self.samples)
 
         all_months = sorted(set(s["month"] for s in self.samples if s["month"] > 0))
-        max_train = max(self.train_months) if self.train_months else 3
-        self.train_months = [m for m in all_months if m <= max_train]
-        self.eval_months = [m for m in all_months if m > max_train]
+        # ── 显式 split 角色（优先）────────────────────────────────────────
+        # metadata.json 可写 "split_roles": {"train":[1,2], "model_val":[3],
+        # "calibration":[4], "test":[5]}。旧管线只有 train/eval 二分，
+        # 会把 model_val 与 test 合成同一个 eval（max_train 之后的月份全部
+        # 落进 eval_months），于是"验证集选权重、测试集报最终指标"退化成
+        # 在同一份数据上既选又评。有角色映射时严格按角色隔离。
+        roles = meta.get("split_roles") or {}
+        self.role_months = {
+            name: [int(m) for m in (roles.get(name) or [])]
+            for name in ("train", "model_val", "calibration", "test")
+        }
+        if any(self.role_months.values()):
+            self.train_months = [m for m in self.role_months["train"] if m in all_months]
+            self.model_val_months = [m for m in self.role_months["model_val"] if m in all_months]
+            self.calibration_months = [m for m in self.role_months["calibration"] if m in all_months]
+            self.test_months = [m for m in self.role_months["test"] if m in all_months]
+            used = (set(self.train_months) | set(self.model_val_months)
+                    | set(self.calibration_months) | set(self.test_months))
+            self.eval_months = [m for m in all_months if m not in used]
+            self.split_roles = True
+        else:
+            max_train = max(self.train_months) if self.train_months else 3
+            self.train_months = [m for m in all_months if m <= max_train]
+            self.model_val_months = []
+            self.calibration_months = []
+            self.test_months = []
+            self.eval_months = [m for m in all_months if m > max_train]
+            self.split_roles = False
 
         self.month_idx = {}
         for i, s in enumerate(self.samples):
@@ -304,19 +358,41 @@ class PELoader:
         n_ben = sum(1 for s in self.samples if s["label"] == 0)
         print(f"  共 {len(self.samples)} 样本 (恶意={n_mal}, 良性={n_ben})")
         print(f"  训练月份: {self.train_months}, 评估月份: {self.eval_months}")
+        if self.split_roles:
+            print(f"  [split_roles] train={self.train_months} "
+                  f"model_val={self.model_val_months} "
+                  f"calibration={self.calibration_months} "
+                  f"test={self.test_months}")
+        else:
+            print("  [split_roles] 未配置 → 沿用 train/eval 二分"
+                  "（model_val 与 test 未隔离，不能当时间外推验收）")
         return self
 
     # ── BinaryNinja 提取: 两阶段架构 ──
+
+    def _content_hash(self, path):
+        """sha256 of the sample bytes, memoised per loader instance."""
+        value = self._content_hashes.get(path)
+        if value is None:
+            from feature_extraction.cache_contract import content_sha256
+            value = content_sha256(path)
+            self._content_hashes[path] = value
+        return value
 
     def _sample_cache_path(self, path):
         if self._ir_candidate:
             from feature_extraction.ir_cache import identity, digest, FEATURE_SCHEMA
             key = digest(identity(path, self._ir_namespace, feature_schema=FEATURE_SCHEMA))
             return os.path.join(self._sample_cache, key + ".npz")
-        return os.path.join(self._sample_cache, hashlib.md5(path.encode()).hexdigest() + ".npz")
+        # 内容寻址: 同样的字节换路径也命中; 内容变了绝不会复用旧条目。
+        from feature_extraction.cache_contract import sample_cache_key
+        key = sample_cache_key(path, self._contract_id, self._content_hash(path))
+        return os.path.join(self._sample_cache, key + ".npz")
 
     def _bndb_cache_path(self, path):
-        return os.path.join(self._bndb_cache, hashlib.md5(path.encode()).hexdigest() + ".bndb")
+        key = hashlib.md5((self._contract_id + ":" +
+                           self._content_hash(path)).encode()).hexdigest()
+        return os.path.join(self._bndb_cache, key + ".bndb")
 
     def _is_valid_bndb(self, path):
         """检查 bndb 是否存在。"""
@@ -679,7 +755,8 @@ class PELoader:
             return
 
         workers = int(os.environ.get("CODEFENDER_SMDA_WORKERS", self.n_workers))
-        budget = os.environ.get("CODEFENDER_SMDA_TIMEOUT", "180")
+        from feature_extraction.backend import analysis_budget
+        budget = analysis_budget()
         print(f"  D/E[SMDA]: {len(todo)} 个样本, {workers} 并行 (单样本预算 {budget}s)")
         t0 = time.time()
 
@@ -1081,7 +1158,8 @@ class PELoader:
         view_rows = {vn: [] for vn in active_views}
         valid_y = []
         skipped = []
-        new_bad = []  # 新发现的坏样本, 追加到日志
+        new_bad = []
+        masked_count = [0]  # 新发现的坏样本, 追加到日志
 
         for i, p in enumerate(paths):
             basename = os.path.basename(p)
@@ -1132,12 +1210,21 @@ class PELoader:
                     sample_rows[vn] = row
                 else:
                     parts = []
+                    available_ids = []
                     for fid in binja_ids:
                         if fid in feat:
                             arr = feat[fid].flatten()
                             dt = np.int32 if vn in INT_VIEWS else np.float32
                             parts.append(arr.astype(dt))
+                            available_ids.append(fid)
                     if parts:
+                        # G9: 与推理侧同一套掩码实现（feature_extraction.view_masking）。
+                        # 以前只有服务端掩码、训练侧不掩 → 训练与推理特征不同源。
+                        parts, masked_ids = apply_view_mask(
+                            vn, available_ids, parts,
+                            masked_features=self._contract_masked(vn))
+                        if masked_ids:
+                            masked_count[0] += 1
                         sample_rows[vn] = np.concatenate(parts)
 
             del feat
@@ -1161,6 +1248,10 @@ class PELoader:
             with open(skip_log_path, "a", encoding="utf-8") as f:
                 for entry in new_bad:
                     f.write(entry + "\n")
+
+        if masked_count[0]:
+            print(f"    月 {month}: {masked_count[0]} 个样本应用了推理掩码 "
+                  f"(mask_views={self._contract.get('mask_views') or '无'})")
 
         # 打印跳过统计
         n_known = sum(1 for _, r in skipped if r == "已知坏样本")

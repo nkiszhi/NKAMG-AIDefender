@@ -23,6 +23,24 @@ except ImportError:
 FAST_VERSION = "retrain-byte-stats-v1"
 BYTE_FEATURES = {"B%02d" % i for i in range(1, 8)}
 SMDA_FEATURES = {"D%02d" % i for i in range(1, 8)} | {"E03", "E04"}
+# The production extractor also computes these families headless, in pure
+# Python over the sample bytes and pefile (extract_feature.extract_fast).
+# The upstream adapter only opened the byte and SMDA families, which left 17
+# of the 33 models without any input at all.  These families are the same code
+# the serving engine runs, so training on them keeps train/serve parity.
+PE_FEATURES = {"A01", "A02", "A03", "A04", "A05", "A06", "A07", "A08_A15"}
+STRING_FEATURES = {"C01", "C02", "C03", "C04"}
+IMAGE_FEATURES = {"F01", "F02", "F03", "F04"}
+HASH_FEATURES = {"G01", "G02", "G03", "G04"}
+META_FEATURES = {"H01", "H02", "H03"}
+#: The EMBER "full" vector behind the V11_ensemble view.  It is computed by
+#: the ember package (pure numpy over the bytes), not by torch, so the worker
+#: can produce it: the torch import in feature_extraction.unified only wraps
+#: the result in a tensor.
+EMBER_FEATURES = {"EMBER_FULL"}
+#: Every feature the audited worker can produce without a native disassembler.
+PURE_FEATURES = (BYTE_FEATURES | PE_FEATURES | STRING_FEATURES | IMAGE_FEATURES
+                  | HASH_FEATURES | META_FEATURES | EMBER_FEATURES)
 SOURCE_FILES = (
     "train/retrain_feature_builder.py", "train/retrain_feature_worker.py",
     "train/retrain_contract.py", "engine/feature_contract.py", "train/retrain_cache.py", "train/retrain_loader.py",
@@ -39,7 +57,18 @@ def source_revision(project=None):
 
 def runtime_packages(backend):
     names = ["numpy"] + (["smda", "capstone", "lief", "demangle", "dncil", "dnfile", "purepdb", "pefile"] if backend == "smda" else [])
-    return {"python": platform.python_version(), **{n: importlib.metadata.version(n) for n in names}}
+    # A package that is not installed is a fact about the runtime, not a
+    # reason to abort: the contract has to pin the environment that actually
+    # runs, and the deployed image ships an older SMDA (4.3.10) without
+    # demangle/purepdb.  Recording "absent" keeps the contract honest and
+    # still makes the worker refuse a different environment.
+    versions = {}
+    for name in names:
+        try:
+            versions[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            versions[name] = "absent"
+    return {"python": platform.python_version(), **versions}
 
 
 def validate_runtime(contract):
@@ -54,7 +83,7 @@ def validate_runtime(contract):
     if name == "smda" and (type(cfg["analysis_timeout_seconds"]) is not int or cfg["analysis_timeout_seconds"] < 30
                            or cfg["disassembler"] != "intel" or cfg["api_name_style"] not in {"raw", "short"}):
         raise ContractError("SMDA requires >=30s native budget, intel backend, and explicit API style")
-    allowed = BYTE_FEATURES | (SMDA_FEATURES if name == "smda" else set())
+    allowed = PURE_FEATURES | (SMDA_FEATURES if name == "smda" else set())
     if not set(d["features"]).issubset(allowed):
         raise ContractError("requested feature is not audited by this adapter (no inferred graph topology)")
     packages = runtime_packages(name)
@@ -66,10 +95,15 @@ def validate_runtime(contract):
 
 
 class SubprocessFeatureBuilder:
-    def __init__(self, *, python=None, package_paths=()):
+    def __init__(self, *, python=None, package_paths=(), worker_rlimit_mb=None):
         self.python = str(python or sys.executable)
         # Explicit import paths only; inherited PYTHONPATH is never silently trusted.
         self.package_paths = tuple(str(Path(p).resolve()) for p in package_paths)
+        # Per-worker address-space limit.  The native disassembler can allocate
+        # several GB on a pathological sample; without a bound, a dozen workers
+        # exhaust the host.  The worker applies the limit to itself, so this
+        # stays thread-safe (no preexec_fn).
+        self.worker_rlimit_mb = worker_rlimit_mb
 
     def __call__(self, sample, contract):
         cfg = contract.document["backend"]["config"]
@@ -85,6 +119,8 @@ class SubprocessFeatureBuilder:
             atomic_json(cp, contract.document)
             env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEFENDER_", "BN_")) and k not in {"PYTHONPATH", "PYTHONHOME"}}
             env.update(PYTHONIOENCODING="utf-8", PYTHONHASHSEED="0", PYTHONNOUSERSITE="1")
+            if self.worker_rlimit_mb:
+                env["CODEFENDER_WORKER_RLIMIT_MB"] = str(int(self.worker_rlimit_mb))
             if self.package_paths:
                 env["PYTHONPATH"] = os.pathsep.join(self.package_paths)
             try:

@@ -28,10 +28,23 @@ def backend_version(backend):
     raise ValueError(f"unsupported backend: {backend}")
 
 
+def analysis_budget():
+    """单样本分析预算（秒）——训练侧与服务侧必须用同一个值。
+
+    服务端用 CODEFENDER_ANALYSIS_TIMEOUT（配 3600 上限），线上 ini 取 600。
+    训练侧以前固定 180，于是"线上能算出 D/E、训练时被当成失败样本丢掉"的样本
+    永远学不到 —— 训练集被系统性削掉了最难的那部分。
+    两侧现在共用这一个定义。
+    """
+    cap = max(1, int(os.environ.get("CODEFENDER_ANALYSIS_TIMEOUT_MAX", "3600")))
+    value = int(os.environ.get("CODEFENDER_ANALYSIS_TIMEOUT", "600"))
+    return max(1, min(cap, value))
+
+
 def analysis_config(backend):
     if backend == "smda":
         return {"backend": "intel", "addr_mode": "auto", "with_calls": False,
-                "timeout": max(30, int(os.environ.get("CODEFENDER_SMDA_TIMEOUT", "120")))}
+                "timeout": analysis_budget()}
     return {"analysis.mode": "basic", "analysis.linearSweep.autorun": True,
             "analysis.limits.maxFunctionSize": 262144, "with_calls": False}
 

@@ -66,6 +66,7 @@ def train_torch_external(cls, kwargs, X, y, X_val, y_val, *, device, loss_kind,
     batch_size = 16 if X.shape[1] > 100000 else 32 if X.shape[1] > 10000 else 64
     rng = np.random.default_rng(seed)
     best_loss, best_state, best_epoch, wait = float("inf"), None, -1, 0
+    history = []
     def loss_at(values, targets):
         output = model(values)
         if isinstance(output, tuple): output = output[0]
@@ -73,6 +74,7 @@ def train_torch_external(cls, kwargs, X, y, X_val, y_val, *, device, loss_kind,
         if not math.isfinite(float(loss.item())):
             raise ContractError("nonfinite model training/validation loss")
         return loss
+    last_train_loss = float("nan")
     for epoch in range(epochs):
         model.train()
         order = rng.permutation(len(y))  # all train rows, never a random internal val split
@@ -83,6 +85,7 @@ def train_torch_external(cls, kwargs, X, y, X_val, y_val, *, device, loss_kind,
             optimizer.zero_grad()
             loss = loss_at(xb, yb)
             loss.backward(); optimizer.step()
+            last_train_loss = float(loss.item())
         model.eval()
         total = 0.
         with torch.no_grad():
@@ -91,7 +94,11 @@ def train_torch_external(cls, kwargs, X, y, X_val, y_val, *, device, loss_kind,
                 yv = torch.tensor(y_val[start:start+batch_size], dtype=torch.float32, device=device)
                 total += float(loss_at(xv, yv).item()) * len(yv)
         value = total / len(y_val)
-        if value < best_loss - 1e-4:
+        improved = bool(value < best_loss - 1e-4)
+        history.append(dict(epoch=epoch, val_loss=float(value),
+                            train_loss=float(last_train_loss), improved=improved,
+                            waited=int(wait if improved else wait + 1)))
+        if improved:
             best_loss, best_epoch, wait = value, epoch, 0
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         else:
@@ -104,4 +111,5 @@ def train_torch_external(cls, kwargs, X, y, X_val, y_val, *, device, loss_kind,
     return model, dict(engine="pytorch", actual_kwargs=dict(kwargs), warm_started=warm_state is not None,
                        n_train=len(y), n_val=len(y_val), validation_source="model_val",
                        best_val=best_loss, best_epoch=best_epoch, epochs_run=epoch+1,
-                       batch_size=batch_size, all_train_rows_used=True)
+                       batch_size=batch_size, all_train_rows_used=True,
+                       patience=patience, epochs_allowed=epochs, history=history)

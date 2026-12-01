@@ -296,7 +296,11 @@ REGISTRY = {
         "class": "InceptionV3Model",
         "feature_type": FeatureType.GRAY_IMAGE,
         "feature_kwargs": {"img_size": 299},
-        "model_kwargs": {"pretrained": True},
+        # ImageNet weights are **not** downloaded: the retrain contract forbids
+        # pretrained downloads ("pretrained downloads are not a frozen
+        # constructor"), the deployed image ships no torchvision weight cache,
+        # and the trained weights come from the ensemble either way.
+        "model_kwargs": {"pretrained": False},
         "loss": "ce",
         "engine": PYTORCH,
         "save_path": "../models/InceptionV3_2020/saved/inceptionv3_best.pth",
