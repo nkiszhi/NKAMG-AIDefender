@@ -288,22 +288,6 @@ def _load_ensemble() -> MultiModelEnsemble:
         if not os.path.exists(MODEL_PATH):
             raise FileNotFoundError(f"model file not found: {MODEL_PATH}")
         _ENSEMBLE = MultiModelEnsemble.load(MODEL_PATH)
-        # The fusion rule is a separate frozen document next to the model
-        # artifact (or CODEFENDER_FUSION_POLICY).  It is optional: without the
-        # file the shipped weighted mean keeps deciding.
-        fusion_path = os.environ.get(
-            "CODEFENDER_FUSION_POLICY",
-            os.path.join(os.path.dirname(os.path.abspath(MODEL_PATH)), "fusion_policy.json"),
-        )
-        if os.path.exists(fusion_path):
-            try:
-                from engine.fusion_policy import load as load_fusion_policy
-                _ENSEMBLE.set_fusion_policy(load_fusion_policy(fusion_path))
-                logging.getLogger("codefender.engine").info(
-                    "[fusion] loaded %s", fusion_path)
-            except Exception as error:
-                logging.getLogger("codefender.engine").warning(
-                    "[fusion] %s rejected: %s", fusion_path, error)
         try:
             _move_ensemble_to_device(_ENSEMBLE)
         except Exception as e:

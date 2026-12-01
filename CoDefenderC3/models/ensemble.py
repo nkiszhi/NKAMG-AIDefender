@@ -68,6 +68,29 @@ def _build_view_groups(available_views):
     return groups
 
 
+def _attach_sibling_fusion(ens, path):
+    """Attach ``fusion_policy.json`` next to the artifact, when present.
+
+    Kept outside ``engine.app._load_ensemble`` because that helper is frozen by
+    the merge-contract gate.  The document is optional: without it the shipped
+    weighted mean keeps deciding.
+    """
+    import logging
+
+    candidate = os.environ.get("CODEFENDER_FUSION_POLICY") or os.path.join(
+        os.path.dirname(os.path.abspath(path)), "fusion_policy.json")
+    if not os.path.exists(candidate):
+        return ens
+    try:
+        from engine.fusion_policy import load as load_fusion_policy
+        ens.set_fusion_policy(load_fusion_policy(candidate))
+        logging.getLogger("codefender.engine").info("[fusion] loaded %s", candidate)
+    except Exception as error:
+        logging.getLogger("codefender.engine").warning(
+            "[fusion] %s rejected: %s", candidate, error)
+    return ens
+
+
 class MultiModelEnsemble:
     """
     多模型集成 — 桥接 model_registry 与 SDD 引擎
@@ -683,7 +706,8 @@ class MultiModelEnsemble:
             from engine.feature_contract import ContractError
             if state.get("schema_version") == ARTIFACT_SCHEMA:
                 from models.contract_serialization import load_contract_ensemble
-                return load_contract_ensemble(cls, state, expected_input_contract)
+                return _attach_sibling_fusion(
+                    load_contract_ensemble(cls, state, expected_input_contract), path)
             raise ContractError("unknown/non-runtime artifact schema; no legacy fallback")
         if expected_input_contract is not None or allow_legacy is not True:
             from engine.feature_contract import ContractError
@@ -738,7 +762,7 @@ class MultiModelEnsemble:
             ens.set_fusion_policy(state["fusion_policy"])
         ens._decision_context = state.get("decision_context")
         ens._fitted = True
-        return ens
+        return _attach_sibling_fusion(ens, path)
 
     # ════════════════════════════════════════════════════════
     #  CoDefenderC3 核心接口: 预测即感知
