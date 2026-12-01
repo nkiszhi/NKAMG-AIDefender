@@ -1,0 +1,136 @@
+# =============================================================================
+#  CoDefenderC3 —— SMDA 训练镜像（与线上测评镜像同源）
+# =============================================================================
+#  与 Dockerfile.smda 的关系：
+#    · **基座、依赖钉死、ENV 全部一致** ⇒ 训练时的运行时与线上运行时同源，
+#      不会出现"训练用 numpy 2.4 / 线上 numpy 2.2"这类训练–服务偏差。
+#    · **额外 COPY train/ 与 tools/** ⇒ Dockerfile.smda 是纯推理镜像，
+#      不含训练目录（train_all.py / retrain_*.py / 门禁工具），不能拿来训练。
+#    · 权重仍是 COPY 进来的 ensemble.pkl（训练基线；只读，
+#      训练产物写 runs/<run-id>/，不动生产权重）。
+#
+#  构建（在 CoDefenderC3 目录内，需要 ensemble.pkl 就位）：
+#    docker build -f Dockerfile.smda.train -t codefender-c3:smda-train .
+#
+#  用法（训练宿主）：
+#    docker run --rm --entrypoint python \
+#      -v /home/zeh/retrain_data:/data -v /home/zeh/retrain_cache:/cache \
+#      -v /home/zeh/runs:/runs \
+#      codefender-c3:smda-train -X utf8 /app/train/train_all.py --split-aware ...
+# =============================================================================
+# 基础镜像**钉到补丁版本**：`python:3.10-slim-bookworm` 是滚动 tag，会随上游更新
+# （3.10.21 → 3.10.22）。而 `retrain_feature_builder.runtime_packages` 把 Python
+# 版本写进特征契约，版本一变**契约指纹就变**，已缓存的特征与矩阵全部失效、
+# 必须重算（实测 28 GB 特征 + 11 GB 矩阵 + 约 4 小时）。
+# 钉死补丁版本 ⇒ 训练镜像与线上镜像的运行时逐项一致，缓存跨镜像可复用。
+FROM python:3.10.21-slim-bookworm
+
+# ── 系统依赖：ppdeep / yara-python 需编译（装完即卸载）────────────────
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        build-essential python3-dev ca-certificates curl; \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1
+
+# ── 1. torch + torchvision（CPU 版，从阿里镜像的 cpu wheels 装）──────────
+# 与 Dockerfile.smda 逐字一致：torch/torchvision 钉成同一代（2.6.0 ↔ 0.21.0），
+# 共享 C++ ABI，混装会在 import torchvision 时报
+# "operator torchvision::nms does not exist"。
+RUN pip3 install --no-cache-dir --timeout 600 --progress-bar off \
+        --find-links https://mirrors.aliyun.com/pytorch-wheels/cpu/ \
+        -i https://mirrors.cloud.tencent.com/pypi/simple \
+        --trusted-host mirrors.cloud.tencent.com \
+        "torch==2.6.0+cpu" "torchvision==0.21.0+cpu"
+
+# ── 2. torch_geometric（与 torch 解耦，单独装）────────────────────────
+RUN pip3 install --no-cache-dir --timeout 300 --progress-bar off \
+    -i https://mirrors.cloud.tencent.com/pypi/simple \
+    --trusted-host mirrors.cloud.tencent.com \
+    torch_geometric supervisor
+
+# ── 3. 运行时依赖 + SMDA 反汇编后端 ───────────────────────────────────
+COPY requirements.txt ./
+RUN pip3 install --no-cache-dir --timeout 300 --progress-bar off \
+    -i https://mirrors.cloud.tencent.com/pypi/simple \
+    --trusted-host mirrors.cloud.tencent.com \
+    -r requirements.txt smda
+
+# ── 3b. EMBER 特征（V11_ensemble 视角）────────────────────────────────
+# 缺了 ember 包，feature_extraction.unified 会退化成"字节直方图 + 2125 维零"，
+# 于是线上 Ember_NDF / EmberGBDT 收到的是被截断的 2381 维向量。
+# 这里把 _tools/ember（Elastic/ember 的 features 包）与它的两个依赖装进去，
+# 让训练与服务两侧都用**真正的** EMBER 向量。
+COPY _tools/ ./_tools/
+RUN pip3 install --no-cache-dir --timeout 600 --progress-bar off \
+    -i https://mirrors.cloud.tencent.com/pypi/simple \
+    --trusted-host mirrors.cloud.tencent.com \
+    "scipy==1.15.3" "scikit-learn==1.7.2" "pandas==2.3.3" && \
+    python3 -c "import sys; sys.path.insert(0, '/app/_tools/ember'); \
+from ember.features import PEFeatureExtractor; \
+e = PEFeatureExtractor(feature_version=2, print_feature_warning=False); \
+print('   ember 特征维度', e.dim); assert e.dim == 2381, e.dim"
+
+# 卸载编译工具（减小镜像）
+RUN set -eux; \
+    apt-get purge -y build-essential python3-dev; \
+    apt-get autoremove -y; \
+    rm -rf /var/lib/apt/lists/*
+
+# ── 4. 构建期自检：torch/torchvision ABI、smda 可用、引擎可导入 ─────────
+RUN python3 -c "import torch, torchvision; from torchvision.ops import nms; \
+print('   torch=%s torchvision=%s' % (torch.__version__, torchvision.__version__)); \
+_b = torch.tensor([[0., 0., 10., 10.], [0., 0., 9., 9.]]); _s = torch.tensor([0.9, 0.8]); \
+print('   torchvision::nms OK ->', nms(_b, _s, 0.5).tolist())" && \
+    python3 -c "import smda; print('   smda', getattr(smda, '__version__', 'ok'))"
+
+# ── 5. 集成模型（基线权重，只读；训练产物另写）────────────────────────
+COPY ensemble.pkl ./ensemble.pkl
+
+# ── 6. 应用代码 ───────────────────────────────────────────────────────
+COPY config.py model_registry.py insn_categories.py ./
+COPY engine/             ./engine/
+COPY core/               ./core/
+COPY models/             ./models/
+COPY scaner/             ./scaner/
+COPY feature_extraction/ ./feature_extraction/
+
+# ── 7. 训练代码与门禁工具（推理镜像没有这两块）───────────────────────
+COPY train/ ./train/
+COPY tools/ ./tools/
+
+COPY start_codefender.smda.sh ./start_codefender.sh
+RUN sed -i 's/\r$//' /app/start_codefender.sh && chmod +x /app/start_codefender.sh
+
+# 代码就位后再做导入自检（引擎 + 训练入口的导入闭包）
+RUN python3 -c "import sys; sys.path.insert(0, '/app'); import engine.app; print('   engine.app 导入 OK')" && \
+    python3 -c "import sys; sys.path.insert(0, '/app'); sys.path.insert(0, '/app/train'); \
+import train_all, retrain_run, retrain_loader; print('   训练入口导入 OK')"
+
+# ── 8. 进程管理 ───────────────────────────────────────────────────────
+COPY supervisord.conf        /etc/supervisord.conf
+COPY codefender.smda.ini     /etc/supervisord.d/codefender.ini
+RUN mkdir -p /var/log/supervisor /etc/supervisord.d
+
+# ── 9. 运行期环境（与 codefender.smda.ini 的 environment= 保持一致）──────
+ENV OPENBLAS_NUM_THREADS=1 \
+    OMP_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    NUMEXPR_NUM_THREADS=1 \
+    CODEFENDER_MODEL_PATH=/app/ensemble.pkl \
+    CODEFENDER_ENV=prod \
+    CODEFENDER_RUNTIME_CFG_DISABLE=1 \
+    CODEFENDER_DISASM_BACKEND=smda \
+    CODEFENDER_ANALYSIS_TIMEOUT=600 \
+    CODEFENDER_REQUEST_TIMEOUT=900 \
+    CODEFENDER_HARD_TIMEOUT=960 \
+    CODEFENDER_MAX_CONCURRENT=8 \
+    BN_WORKER_THREADS=8 \
+    CODEFENDER_HASH_DB_ENABLED=0 \
+    CODEFENDER_FUZZY_DB_ENABLED=0 \
+    CODEFENDER_REQUIRE_HASH_DB=0
+
+EXPOSE 8000 18001
+CMD ["/usr/local/bin/supervisord", "-c", "/etc/supervisord.conf"]
