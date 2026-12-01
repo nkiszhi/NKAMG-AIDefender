@@ -1,0 +1,35 @@
+# p10 权重与代码版本对照
+
+| 权重文件 | `implementation_revision` | 配套代码 |
+|---|---|---|
+| `2026-full-gpu-v2-p10full/trained_models.pkl`（原始训练产物） | `4ce2ab49313df0294f1b0570e7e17b62aa0c2b61fe5a8add1fd771b065f1616e` | **tag `p10-training-tree-4ce2ab49`**（训练时的完整推理树） |
+| `2026-full-gpu-v2-p10full/trained_models_runtime.pkl`（为当前代码重发布） | `0855e8f2e1844a3897ed6c5f276699c19b067acd95389704b20b7bf786fcf40c` | **main `db09c5f`**（含 retrain-bundle loader 与 fusion） |
+
+`implementation_revision` 是以下 8 个文件的 sha256 摘要：
+
+```
+models/input_contract.py  models/contract_serialization.py  models/ensemble.py
+engine/prediction_policy.py  engine/feature_contract.py  engine/app.py
+engine/contract_pipeline.py  engine/staged_scan.py
+```
+
+## 直接运行原始 p10 权重
+
+1. **推荐：用当前 main 重发布**（权重不变，只把 revision 改成当前代码的）：
+
+   ```bash
+   python -B -X utf8 CoDefenderC3/train/republish_runtime_bundle.py \
+       --bundle /path/trained_models.pkl --out /path/trained_models_runtime.pkl
+   CODEFENDER_MODEL_PATH=/path/trained_models_runtime.pkl \
+   CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT=1 \
+   CODEFENDER_ALLOW_RUNTIME_MISMATCH=1 \
+   python -m uvicorn engine.app:app --host 0.0.0.0 --port 8000
+   ```
+
+2. **复现训练时的推理**：`git checkout p10-training-tree-4ce2ab49`，
+   使用该树内的 `train/evaluate_candidate_fast.py` / `train/fusion_lab.py`。
+
+## 镜像
+
+`codefender-c3:smda-p10` 已内置 `/app/p10/trained_models_runtime.pkl` 与
+`/app/p10/fusion_policy.json`，默认加载 p10 + top-3 融合。
