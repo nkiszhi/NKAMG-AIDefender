@@ -1,3 +1,5 @@
+import forge from 'node-forge'
+
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 const activeRequests = new WeakMap()
@@ -10,13 +12,67 @@ function fromBase64(value) {
 
 function toBase64(value) {
   let binary = ''
-  for (const byte of value) binary += String.fromCharCode(byte)
+  for (let offset = 0; offset < value.length; offset += 0x8000) {
+    binary += String.fromCharCode(...value.subarray(offset, offset + 0x8000))
+  }
   return btoa(binary)
 }
 
-function pemBytes(pem) {
-  const body = pem.replace(/-----BEGIN PUBLIC KEY-----|-----END PUBLIC KEY-----|\s/g, '')
-  return fromBase64(body)
+function bytesToBinary(bytes) {
+  let binary = ''
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
+  }
+  return binary
+}
+
+function binaryToBytes(binary) {
+  return Uint8Array.from(binary, char => char.charCodeAt(0))
+}
+
+function randomBytes(length) {
+  if (!window.crypto?.getRandomValues) throw new Error('浏览器安全随机数不可用')
+  return window.crypto.getRandomValues(new Uint8Array(length))
+}
+
+function pemPublicKey(pem) {
+  try {
+    return forge.pki.publicKeyFromPem(pem)
+  } catch (error) {
+    throw new Error(`TXY 加密公钥格式无效：${error.message}`)
+  }
+}
+
+function wrapSessionKey(publicKey, rawKey) {
+  const encrypted = publicKey.encrypt(bytesToBinary(rawKey), 'RSA-OAEP', {
+    md: forge.md.sha256.create(),
+    mgf1: { md: forge.md.sha256.create() }
+  })
+  return forge.util.encode64(encrypted)
+}
+
+function encryptGcm(rawKey, nonce, plaintext, aad) {
+  const cipher = forge.cipher.createCipher('AES-GCM', bytesToBinary(rawKey))
+  cipher.start({ iv: bytesToBinary(nonce), additionalData: bytesToBinary(aad), tagLength: 128 })
+  cipher.update(forge.util.createBuffer(bytesToBinary(plaintext)))
+  if (!cipher.finish()) throw new Error('请求加密失败')
+  return {
+    ciphertext: binaryToBytes(cipher.output.getBytes()),
+    tag: binaryToBytes(cipher.mode.tag.getBytes())
+  }
+}
+
+function decryptGcm(rawKey, nonce, ciphertext, tag, aad) {
+  const decipher = forge.cipher.createDecipher('AES-GCM', bytesToBinary(rawKey))
+  decipher.start({
+    iv: bytesToBinary(nonce),
+    additionalData: bytesToBinary(aad),
+    tagLength: 128,
+    tag: forge.util.createBuffer(bytesToBinary(tag))
+  })
+  decipher.update(forge.util.createBuffer(bytesToBinary(ciphertext)))
+  if (!decipher.finish()) throw new Error('加密响应校验失败')
+  return binaryToBytes(decipher.output.getBytes())
 }
 
 function apiPath(config) {
@@ -34,12 +90,11 @@ async function protectSensitiveHeaders(headers, sessionKey, method, path) {
     else delete headers[name]
   }
   if (!Object.keys(metadata).length) return
-  const nonce = crypto.getRandomValues(new Uint8Array(12))
-  const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce,
-    additionalData: encoder.encode(`META\n${method}\n${path}`), tagLength: 128 }, sessionKey,
-  encoder.encode(JSON.stringify(metadata)))
+  const nonce = randomBytes(12)
+  const aad = encoder.encode(`META\n${method}\n${path}`)
+  const sealed = encryptGcm(sessionKey, nonce, encoder.encode(JSON.stringify(metadata)), aad)
   const nonceText = toBase64(nonce)
-  const sealedText = toBase64(new Uint8Array(sealed))
+  const sealedText = toBase64(new Uint8Array([...sealed.ciphertext, ...sealed.tag]))
   if (typeof headers.set === 'function') {
     headers.set('X-NKAMG-Encrypted-Metadata', sealedText)
     headers.set('X-NKAMG-Encrypted-Metadata-Nonce', nonceText)
@@ -59,9 +114,7 @@ async function loadServerPublicKey(baseUrl) {
     publicKeyPromise = fetch(`${baseUrl}/transport/public-key`, { cache: 'no-store' })
       .then(async response => {
         if (!response.ok) throw new Error('加密传输公钥暂不可用')
-        const pem = await response.text()
-        return crypto.subtle.importKey('spki', pemBytes(pem),
-          { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt'])
+        return pemPublicKey(await response.text())
       })
       .catch(error => {
         publicKeyPromise = undefined
@@ -72,12 +125,12 @@ async function loadServerPublicKey(baseUrl) {
 }
 
 async function serializeBody(config) {
-  if (config.data == null) return { body: new ArrayBuffer(0), contentType: null }
+  if (config.data == null) return { body: new Uint8Array(0), contentType: null }
   if (config.data instanceof FormData) {
     const request = new Request(new URL(config.url, window.location.origin), {
       method: config.method.toUpperCase(), body: config.data
     })
-    return { body: await request.arrayBuffer(), contentType: request.headers.get('content-type') }
+    return { body: new Uint8Array(await request.arrayBuffer()), contentType: request.headers.get('content-type') }
   }
   if (config.data instanceof ArrayBuffer || ArrayBuffer.isView(config.data)) {
     const view = config.data instanceof ArrayBuffer
@@ -93,22 +146,20 @@ async function encryptRequest(config, baseUrl) {
   const method = (config.method || 'get').toUpperCase()
   const path = apiPath(config)
   const publicKey = await loadServerPublicKey(baseUrl)
-  const sessionRaw = crypto.getRandomValues(new Uint8Array(32))
-  const sessionKey = await crypto.subtle.importKey('raw', sessionRaw, 'AES-GCM', false, ['encrypt', 'decrypt'])
-  const wrappedKey = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, publicKey, sessionRaw)
+  const sessionKey = randomBytes(32)
   const { body, contentType } = await serializeBody(config)
   const headers = config.headers
   await protectSensitiveHeaders(headers, sessionKey, method, path)
   headers['X-NKAMG-Encrypted'] = 'v1'
-  headers['X-NKAMG-Encrypted-Key'] = toBase64(new Uint8Array(wrappedKey))
+  headers['X-NKAMG-Encrypted-Key'] = wrapSessionKey(publicKey, sessionKey)
   if (contentType) headers['Content-Type'] = contentType
   if (body.byteLength) {
-    const nonce = crypto.getRandomValues(new Uint8Array(12))
-    const aad = encoder.encode(`${method}\n${path}`)
-    const sealed = new Uint8Array(await crypto.subtle.encrypt(
-      { name: 'AES-GCM', iv: nonce, additionalData: aad, tagLength: 128 }, sessionKey, body))
-    headers['X-NKAMG-Encrypted-Tag'] = toBase64(sealed.slice(-16))
-    config.data = sealed.slice(0, -16).buffer
+    const nonce = randomBytes(12)
+    const sealed = encryptGcm(sessionKey, nonce, body, encoder.encode(`${method}\n${path}`))
+    headers['X-NKAMG-Encrypted-Tag'] = toBase64(sealed.tag)
+    config.data = sealed.ciphertext.buffer.slice(
+      sealed.ciphertext.byteOffset, sealed.ciphertext.byteOffset + sealed.ciphertext.byteLength
+    )
     headers['X-NKAMG-Encrypted-Nonce'] = toBase64(nonce)
   } else {
     config.data = undefined
@@ -123,18 +174,18 @@ async function encryptRequest(config, baseUrl) {
 
 async function decryptResponse(response) {
   const session = activeRequests.get(response.config)
-  if (!session || response.headers['x-nkamg-encrypted'] !== 'v1') return response
+  if (!session) return response
+  if (response.headers['x-nkamg-encrypted'] !== 'v1') {
+    throw new Error('服务器没有返回可验证的加密响应')
+  }
   const nonceHeader = response.headers['x-nkamg-response-nonce']
   const tagHeader = response.headers['x-nkamg-response-tag']
   if (!nonceHeader || !tagHeader) throw new Error('加密响应缺少校验信息')
-  const nonce = fromBase64(nonceHeader)
-  const ciphertext = response.data instanceof ArrayBuffer ? new Uint8Array(response.data) : new Uint8Array(await new Response(response.data).arrayBuffer())
-  const tag = fromBase64(tagHeader)
-  const body = new Uint8Array(ciphertext.length + tag.length)
-  body.set(ciphertext)
-  body.set(tag, ciphertext.length)
-  const aad = encoder.encode(`RESPONSE\n${response.status}\n${session.path}`)
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce, additionalData: aad, tagLength: 128 }, session.sessionKey, body)
+  const ciphertext = response.data instanceof ArrayBuffer
+    ? new Uint8Array(response.data)
+    : new Uint8Array(await new Response(response.data).arrayBuffer())
+  const plain = decryptGcm(session.sessionKey, fromBase64(nonceHeader), ciphertext,
+    fromBase64(tagHeader), encoder.encode(`RESPONSE\n${response.status}\n${session.path}`))
   response.data = JSON.parse(decoder.decode(plain))
   response.headers['content-type'] = 'application/json'
   activeRequests.delete(response.config)
@@ -146,22 +197,21 @@ export async function secureFetch(url, options = {}, baseUrl = '/api-backend') {
   const requestUrl = new URL(url, window.location.origin)
   const path = requestUrl.pathname.replace(/^\/api-backend(?=\/|$)/, '')
   const publicKey = await loadServerPublicKey(baseUrl)
-  const sessionRaw = crypto.getRandomValues(new Uint8Array(32))
-  const sessionKey = await crypto.subtle.importKey('raw', sessionRaw, 'AES-GCM', false, ['decrypt'])
-  const wrappedKey = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, publicKey, sessionRaw)
+  const sessionKey = randomBytes(32)
+  const wrappedKey = wrapSessionKey(publicKey, sessionKey)
   const headers = new Headers(options.headers || {})
   await protectSensitiveHeaders(headers, sessionKey, method, path)
   headers.set('X-NKAMG-Encrypted', 'v1')
-  headers.set('X-NKAMG-Encrypted-Key', toBase64(new Uint8Array(wrappedKey)))
+  headers.set('X-NKAMG-Encrypted-Key', wrappedKey)
   let body
   if (options.body != null) {
-    const plain = typeof options.body === 'string' ? encoder.encode(options.body) : options.body
-    const nonce = crypto.getRandomValues(new Uint8Array(12))
-    const requestKey = await crypto.subtle.importKey('raw', sessionRaw, 'AES-GCM', false, ['encrypt'])
-    const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce,
-      additionalData: encoder.encode(`${method}\n${path}`), tagLength: 128 }, requestKey, plain))
-    body = sealed.slice(0, -16).buffer
-    headers.set('X-NKAMG-Encrypted-Tag', toBase64(sealed.slice(-16)))
+    const plain = typeof options.body === 'string' ? encoder.encode(options.body) : new Uint8Array(options.body)
+    const nonce = randomBytes(12)
+    const sealed = encryptGcm(sessionKey, nonce, plain, encoder.encode(`${method}\n${path}`))
+    body = sealed.ciphertext.buffer.slice(
+      sealed.ciphertext.byteOffset, sealed.ciphertext.byteOffset + sealed.ciphertext.byteLength
+    )
+    headers.set('X-NKAMG-Encrypted-Tag', toBase64(sealed.tag))
     headers.set('X-NKAMG-Encrypted-Nonce', toBase64(nonce))
   }
   const response = await fetch(requestUrl, { ...options, method, headers, body })
@@ -172,13 +222,8 @@ export async function secureFetch(url, options = {}, baseUrl = '/api-backend') {
   const tagHeader = response.headers.get('X-NKAMG-Response-Tag')
   if (!nonceHeader || !tagHeader) throw new Error('加密响应缺少校验信息')
   const ciphertext = new Uint8Array(await response.arrayBuffer())
-  const tag = fromBase64(tagHeader)
-  const sealed = new Uint8Array(ciphertext.length + tag.length)
-  sealed.set(ciphertext)
-  sealed.set(tag, ciphertext.length)
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromBase64(nonceHeader),
-    additionalData: encoder.encode(`RESPONSE\n${response.status}\n${path}`), tagLength: 128 },
-  sessionKey, sealed)
+  const plain = decryptGcm(sessionKey, fromBase64(nonceHeader), ciphertext,
+    fromBase64(tagHeader), encoder.encode(`RESPONSE\n${response.status}\n${path}`))
   return new Response(plain, { status: response.status, statusText: response.statusText,
     headers: { 'Content-Type': 'application/json' } })
 }
