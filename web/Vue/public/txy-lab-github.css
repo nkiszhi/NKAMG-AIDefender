@@ -1,0 +1,36 @@
+.brand-copy .txy-lab-marker {
+  display: inline-flex;
+  align-items: center;
+  margin: 0 0 5px;
+  padding: 3px 9px;
+  border: 1px solid rgba(120, 155, 255, .38);
+  border-radius: 999px;
+  color: #b9cbff;
+  background: rgba(67, 94, 159, .2);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .04em;
+  line-height: 1.5;
+}
+
+.brand-copy.txy-lab-branded > p {
+  display: none !important;
+}
+
+.workbench-tabs.has-github-shortcut {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) clamp(56px, 6vw, 90px);
+}
+
+.txy-github-shortcut {
+  color: #bac5dc;
+  text-decoration: none;
+}
+
+.txy-github-shortcut svg {
+  width: 23px;
+  height: 23px;
+}
+
+.txy-github-shortcut:hover {
+  color: #f2f5ff;
+}

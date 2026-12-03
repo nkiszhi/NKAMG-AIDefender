@@ -266,11 +266,14 @@ button, input { font: inherit; }
 .status-tags { justify-content: center; margin-top: 2px; }
 .service-status { padding: 8px 12px; }
 .workbench { overflow: visible; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
-.workbench-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: stretch; min-height: clamp(54px, 5vw, 68px); border-bottom: 1px solid rgba(82, 101, 145, .52); }
+.workbench-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) clamp(56px, 6vw, 90px); align-items: stretch; min-height: clamp(54px, 5vw, 68px); border-bottom: 1px solid rgba(82, 101, 145, .52); }
 .workbench-tab { position: relative; display: inline-flex; align-items: center; justify-content: center; min-width: 0; padding: 0 8px; border: 0; color: #bac5dc; background: transparent; font-size: clamp(12px, 1.1vw, 15px); font-weight: 650; letter-spacing: .025em; cursor: pointer; transition: color .18s ease; }
 .workbench-tab:hover, .workbench-tab.is-active { color: #8eacff; }
 .workbench-tab.is-active::after { position: absolute; right: 0; bottom: -1px; left: 0; height: 3px; background: #83a5ff; content: ""; }
 .workbench-tab:focus-visible { outline: 2px solid var(--blue); outline-offset: -4px; border-radius: 6px; }
+.github-shortcut { color: #bac5dc; text-decoration: none; }
+.github-shortcut svg { width: 23px; height: 23px; }
+.github-shortcut:hover { color: #f2f5ff; }
 .tool-panels, .tool-panel { min-height: clamp(310px, 31vw, 390px); }
 .upload-zone { min-height: clamp(310px, 31vw, 390px); justify-content: flex-start; padding: 60px 14px 25px; border: 0; border-radius: 0; background: transparent; }
 .upload-zone::before, .upload-zone::after { display: none; }

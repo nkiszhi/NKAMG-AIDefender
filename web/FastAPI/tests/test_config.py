@@ -36,10 +36,10 @@ class ConfigLoadingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Settings()
 
-    def test_upload_limit_defaults_to_one_gib_and_respects_lower_policy(self):
+    def test_browser_upload_limit_defaults_to_100_mib_and_respects_lower_policy(self):
         config = configparser.ConfigParser()
         with patch('app.config._load_config', return_value=config):
-            self.assertEqual(Settings().max_upload_size, 1024 ** 3)
+            self.assertEqual(Settings().max_upload_size, 100 * 1024 * 1024)
         config.read_dict({'server': {'max_upload_size': '104857600'}})
         with patch('app.config._load_config', return_value=config):
             self.assertEqual(Settings().max_upload_size, 100 * 1024 * 1024)
@@ -49,7 +49,7 @@ class ConfigLoadingTests(unittest.TestCase):
         config.read_dict({'server': {'max_upload_size': str(2 * 1024 ** 3)},
                           'uploads': {'max_file_size': str(2 * 1024 ** 3)}})
         with patch('app.config._load_config', return_value=config):
-            self.assertEqual(Settings().max_upload_size, 1024 ** 3)
+            self.assertEqual(Settings().max_upload_size, 100 * 1024 * 1024)
 
     def test_example_config_is_loaded_without_local_config(self):
         with tempfile.TemporaryDirectory() as temp_dir:

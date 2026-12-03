@@ -31,6 +31,8 @@ from app.stored_results import saved_model_payload
 from app.aidpe_result_store import ResultOutbox, PrimaryResultWriter, archive_detected_sample, sha256_file
 from app.stats_repository import StatsRepository
 from app.detection_queue import DetectionTaskStore, ProcessLease, QueueFull, ExpiredRequest
+from app.secure_transport_middleware import SecureTransportMiddleware
+from app.secure_transport import load_private_key, public_key_pem
 
 
 logging.basicConfig(
@@ -42,6 +44,20 @@ logger = logging.getLogger("aidefender")
 
 class DGAPredictRequest(BaseModel):
     input: str = Field(min_length=1, max_length=2048)
+
+
+class HashSearchRequest(BaseModel):
+    value: str = Field(min_length=1, max_length=128)
+
+
+class WebTaskQuery(BaseModel):
+    task_id: str = Field(min_length=32, max_length=32, pattern=r'^[a-f0-9]{32}$')
+
+
+class ApiTaskQuery(BaseModel):
+    task_id: str = Field(min_length=32, max_length=32, pattern=r'^[a-f0-9]{32}$')
+    wait_seconds: int = Field(default=0, ge=0, le=3600)
+    include_details: bool = False
 
 
 sample_repository = SampleRepository(settings)
@@ -172,6 +188,15 @@ app.add_middleware(PublicAPIGuard, max_body_bytes=settings.max_upload_size + 102
                    upload_timeout=settings.api_upload_timeout_seconds,
                    upload_idle_timeout=settings.api_upload_idle_timeout_seconds)
 
+# Staged app-layer envelope. Keep disabled until a private key is provisioned
+# on TXY and every supported client has the matching public key.
+app.add_middleware(
+    SecureTransportMiddleware,
+    enabled=settings.secure_transport_enabled,
+    required=settings.secure_transport_required,
+    private_key_path=str(settings.secure_transport_private_key),
+)
+
 
 def _response_payload(info: dict, exe_result: dict, detection_mode: str) -> dict:
     return {
@@ -218,6 +243,18 @@ async def root() -> dict:
 @app.get("/health")
 async def health_check() -> dict:
     return {"status": "healthy"}
+
+
+@app.get('/transport/public-key', include_in_schema=False)
+async def transport_public_key() -> Response:
+    if not settings.secure_transport_enabled:
+        raise HTTPException(status_code=404, detail='加密传输尚未配置')
+    try:
+        pem = public_key_pem(load_private_key(settings.secure_transport_private_key))
+    except ValueError as error:
+        raise HTTPException(status_code=503, detail='加密传输密钥不可用') from error
+    return Response(content=pem, media_type='application/x-pem-file',
+                    headers={'Cache-Control': 'no-store'})
 
 
 @app.post('/dga/predict', tags=['域名检测'], summary='通过独立DGA服务检测URL主机名')
@@ -387,6 +424,15 @@ async def sample_by_sha256(sha256: str) -> dict:
 
 @app.get('/sample-search')
 async def search_sample_hash(value: str) -> dict:
+    return await _search_sample_hash(value)
+
+
+@app.post('/sample-search')
+async def search_sample_hash_encrypted(body: HashSearchRequest) -> dict:
+    return await _search_sample_hash(body.value)
+
+
+async def _search_sample_hash(value: str) -> dict:
     value = value.strip()
     try:
         kind = identify_hash(value)
@@ -897,6 +943,15 @@ async def detection_task_status(task_id: str) -> dict:
     return _public_task_status(row)
 
 
+@app.post('/detect/tasks/query')
+async def detection_task_status_secure(body: WebTaskQuery) -> dict:
+    await asyncio.to_thread(task_store.heartbeat, body.task_id)
+    row = await asyncio.to_thread(task_store.get, body.task_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="检测任务不存在或已过期")
+    return _public_task_status(row)
+
+
 @app.post('/detect/tasks/{task_id}/leave', status_code=202)
 async def detection_task_leave(task_id: str) -> dict:
     if not re.fullmatch(r'[a-f0-9]{32}', task_id):
@@ -1075,7 +1130,7 @@ async def api_detect(request: Request, response: Response,
 
 @app.get('/api/v1/detect/tasks/{task_id}', tags=['单文件联合判定'], summary='查询最终联合判定，不重复检测或计数')
 async def api_detection_result(task_id: str, response: Response,
-                               wait_seconds: int = Query(default=0, ge=0, le=3600),
+                               wait_seconds: int = Query(default=600, ge=0, le=3600),
                                include_details: Annotated[bool, Query()] = False):
     if not re.fullmatch(r'[a-f0-9]{32}', task_id):
         return _api_error('', 400, '检测请求标识无效')
@@ -1083,6 +1138,16 @@ async def api_detection_result(task_id: str, response: Response,
     if not row or row.get('request_source') != 'api':
         return _api_error(task_id, 404, 'API 检测任务不存在或结果已过期')
     return await _api_final_result(row, response, wait_seconds, include_details=include_details)
+
+
+@app.post('/api/v1/detect/tasks/query', tags=['单文件联合判定'],
+          summary='通过加密请求正文查询任务，任务标识不放入URL')
+async def api_detection_result_secure(body: ApiTaskQuery, response: Response):
+    row = await asyncio.to_thread(task_store.get, body.task_id)
+    if not row or row.get('request_source') != 'api':
+        return _api_error(body.task_id, 404, 'API 检测任务不存在或结果已过期')
+    return await _api_final_result(row, response, body.wait_seconds,
+                                   include_details=body.include_details)
 
 
 if __name__ == "__main__":

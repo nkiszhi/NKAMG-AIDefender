@@ -100,7 +100,8 @@
       const timeout = window.setTimeout(() => controller.abort(), 120000)
 
       try {
-        const response = await fetch('/api-backend/dga/predict', {
+        if (typeof window.nkamgSecureFetch !== 'function') throw new Error('加密传输客户端尚未初始化')
+        const response = await window.nkamgSecureFetch('/api-backend/dga/predict', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ input: value }),
