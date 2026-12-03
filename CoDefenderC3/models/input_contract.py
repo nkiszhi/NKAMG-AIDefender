@@ -233,6 +233,11 @@ class ModelInputContract:
                     continue
                 raise ContractError("model package version mismatch: "+name)
         for spec in doc["models"].values():
+            if spec.get("engine")=="special":
+                # A special pipeline model has no imported class and no
+                # source file of its own; its runtime and weights are pinned
+                # by the pipeline descriptor instead.
+                continue
             identity=spec["class_identity"]; file=PROJECT/identity["source"]
             if file.resolve()!=file or not file.resolve().is_relative_to(PROJECT) or not file.is_file() or file_hash(file)!=identity["source_sha256"]:
                 raise ContractError("model source identity mismatch")
