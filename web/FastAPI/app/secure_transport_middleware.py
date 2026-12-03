@@ -63,8 +63,6 @@ class SecureTransportMiddleware:
         self.private_key_path = private_key_path
 
     def _sensitive(self, path: bytes) -> bool:
-        if path.startswith(b"/detect/tasks/") and path.endswith(b"/leave"):
-            return False
         return any(path.startswith(prefix) for prefix in SENSITIVE_PREFIXES)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:

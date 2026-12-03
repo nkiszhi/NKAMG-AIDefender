@@ -46,6 +46,10 @@ class SecureTransportTests(unittest.TestCase):
                 'expected_sha256': request.headers.get('x-expected-sha256'),
             })
 
+        @app.post('/detect/tasks/leave')
+        async def leave(request: Request):
+            return JSONResponse({'task_id': (await request.json())['task_id']})
+
         app.add_middleware(SecureTransportMiddleware, enabled=enabled, required=required,
                            private_key_path=str(self.key_path))
         return TestClient(app)
@@ -108,6 +112,27 @@ class SecureTransportTests(unittest.TestCase):
     def test_required_sensitive_route_rejects_plaintext(self):
         client = self.make_app(required=True)
         response = client.post('/api/v1/detect', content=b'plain')
+        self.assertEqual(response.status_code, 426)
+
+    def test_encrypted_leave_request_keeps_task_id_out_of_path(self):
+        client = self.make_app()
+        path = '/detect/tasks/leave'
+        task_id = 'c' * 32
+        body = json.dumps({'task_id': task_id}).encode()
+        key, headers, sealed = self.encrypted_request(path=path, body=body)
+        headers['X-NKAMG-Encrypted-Tag'] = base64.b64encode(sealed[-16:]).decode()
+        response = client.post(path, content=sealed[:-16], headers=headers)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertNotIn(task_id, response.request.url.path)
+        nonce = base64.b64decode(response.headers['x-nkamg-response-nonce'])
+        tag = base64.b64decode(response.headers['x-nkamg-response-tag'])
+        plain = AESGCM(key).decrypt(nonce, response.content + tag,
+                                    b'RESPONSE\n200\n' + path.encode())
+        self.assertEqual(json.loads(plain), {'task_id': task_id})
+
+    def test_required_mode_rejects_legacy_task_id_path(self):
+        client = self.make_app(required=True)
+        response = client.post('/detect/tasks/' + 'c' * 32 + '/leave', content=b'')
         self.assertEqual(response.status_code, 426)
 
     def test_disabled_mode_preserves_existing_plain_api(self):

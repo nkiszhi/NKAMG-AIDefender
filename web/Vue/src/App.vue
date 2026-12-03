@@ -439,7 +439,14 @@ onUnmounted(() => {
 
 function notifyPageLeave() {
   const taskId = localStorage.getItem(TASK_KEY)
-  if (loading.value && taskId) navigator.sendBeacon(apiBaseUrl.value + '/detect/tasks/' + taskId + '/leave', '')
+  if (loading.value && taskId && window.nkamgSecureFetch) {
+    window.nkamgSecureFetch(`${apiBaseUrl.value}/detect/tasks/leave`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ task_id: taskId }),
+      keepalive: true
+    }).catch(() => {})
+  }
 }
 
 async function loadConfig() {

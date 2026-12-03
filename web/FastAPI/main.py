@@ -952,6 +952,12 @@ async def detection_task_status_secure(body: WebTaskQuery) -> dict:
     return _public_task_status(row)
 
 
+@app.post('/detect/tasks/leave', status_code=202)
+async def detection_task_leave_secure(body: WebTaskQuery) -> dict:
+    await asyncio.to_thread(task_store.leave, body.task_id)
+    return {'accepted': True}
+
+
 @app.post('/detect/tasks/{task_id}/leave', status_code=202)
 async def detection_task_leave(task_id: str) -> dict:
     if not re.fullmatch(r'[a-f0-9]{32}', task_id):
