@@ -6,8 +6,11 @@ engine/projection — 生产档响应字段裁剪
   /predict-single  → MD5, SHA256, IsMalicious,
                      ScanResult{VirusName, Packed{IsPacked, PackerName, IsArchive, ArchiveName}}
   /predict-directory → Summary{5 个计数},
-                     Results[]{MD5, SHA256, FilePath, IsMalicious,
+                     Results[]{SHA256, FilePath, IsMalicious,
                                ScanResult{同上}, Error}
+
+MD5 只在 /predict-single 返回；/predict-directory 的 Results 不再带 MD5，
+需要标识样本时用 SHA256。
 
 被裁掉的字段（不再对外暴露）: Score, Status, StatusLabel, CRC32, FileSize,
 PerModelScores, PerModelPreds, DriftEvidence, SampleDriftType, AnomalyScore,
@@ -65,9 +68,9 @@ def project_item(item: Dict[str, Any]) -> Dict[str, Any]:
     """裁剪 /predict-directory Results[] 中的单条。
 
     成功条目带 ScanResult；失败条目 (Status=-1) 无 ScanResult，改带 Error。
+    MD5 不再对外返回，目录结果以 SHA256 作为样本标识。
     """
     out: Dict[str, Any] = {
-        "MD5": item.get("MD5", "") or "",
         "SHA256": item.get("SHA256", "") or "",
         "FilePath": item.get("FilePath", "") or "",
         "IsMalicious": bool(item.get("IsMalicious", False)),

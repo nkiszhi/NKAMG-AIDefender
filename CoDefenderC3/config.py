@@ -12,6 +12,12 @@ import json
 import os
 
 # ── 路径配置 (通过环境变量或直接修改) ──
+#  部署/服务统一由 CODEFENDER_MODEL_PATH 指向
+#  published_model/trained_models_runtime.pkl（retrain bundle），配套
+#  fusion_policy.json 必须同目录；见 Dockerfile.smda / codefender.smda*.ini。
+#  此处默认值保留 legacy ensemble.pkl，只作训练与离线评测的基线：
+#  train/run_all.py --in-place 会以 legacy 格式覆写 config.MODEL_PATH，
+#  若把默认值改到 published_model 会直接破坏发布产物。
 DATA_DIR   = os.environ.get("CODEFENDER_DATA_DIR",
                             os.path.join(r"E:\nkproject\test_samples", "CoDefenderC3_data"))
 ROOT       = os.path.dirname(os.path.abspath(__file__))
@@ -276,7 +282,7 @@ VIEWS_REQUIRE_ALL = os.environ.get("CODEFENDER_VIEWS_REQUIRE_ALL", "0") != "0"
 # 说明：构造参数必须与建库时一致（layout=hex + fp_rate=0.01 + max_open_shards=16），
 # 否则 HashSignatureDB._sync_layout 会触发全量重分片（62M 条约 311s）。
 HASH_DB_ENABLED = os.environ.get("CODEFENDER_HASH_DB_ENABLED", "1") != "0"
-HASH_DB_DIR     = os.environ.get("CODEFENDER_HASH_DB_DIR", os.path.join(ROOT, "signatures"))
+HASH_DB_DIR     = os.environ.get("CODEFENDER_HASH_DB_DIR", os.path.join(ROOT, "signature-seeds"))
 HASH_DB_LAYOUT  = os.environ.get("CODEFENDER_HASH_DB_LAYOUT", "hex")
 HASH_DB_SHARDS  = int(os.environ.get("CODEFENDER_HASH_DB_SHARDS", "4"))   # hex 布局下内部固定 256 片
 HASH_DB_FP_RATE = float(os.environ.get("CODEFENDER_HASH_DB_FP_RATE", "0.01"))
@@ -299,26 +305,17 @@ FUZZY_DB_MAX_BYTES = int(os.environ.get("CODEFENDER_FUZZY_DB_MAX_BYTES", str(256
 # 库内 292 万条 tlsh 签名的大小分布: ≤256K 19.2% | ≤1M 39.2% | ≤2M 57.9% | ≤4M 81.9%。
 # 在线单文件 (/predict-single) 默认 1MB = "覆盖率 × 同步延迟"的折中 (≤1.9s/文件);
 # 离线批量 (/predict-directory) 用独立档位, 默认 2MB (覆盖率 ≈58%, 单文件 ≤3.8s 可接受)。
-# 注意: _hash_precheck_file 的 fuzzy 级读文件硬上限 64MB, 两个档位都受它约束。
+# 注意: 生产签名层的 fuzzy 级读文件硬上限 64MB, 两个档位都受它约束。
 FUZZY_DB_TLSH_MAX_BYTES = int(os.environ.get(
     "CODEFENDER_FUZZY_DB_TLSH_MAX_BYTES", str(1024 * 1024)))
 FUZZY_DB_TLSH_MAX_BYTES_OFFLINE = int(os.environ.get(
     "CODEFENDER_FUZZY_DB_TLSH_MAX_BYTES_OFFLINE", str(2 * 1024 * 1024)))
 
-# ── 签名库发布的空间管理（防止容器可写层被 releases/ 累积撑爆）───────
-# /update-signatures 每次发布 = staging 全量拷贝(~1GB) → rename 到 releases/v<ts>，
-# 且**永不清理** ⇒ 每次在线更新净增一个完整版本。容器 overlay 只 50G 左右，
-# 几十次更新就写满（写满后 SQLite 报 CANTOPEN，伪装成"fd/权限"故障）。
-#   · RELEASE_KEEP   : releases/ 只保留最近 N 个版本(N≥1)；current 指向的版本永不删。
-#                      N=2 可保留一步回滚；N=1 最省空间(无回滚)。
-#   · STAGING_TTL_H  : 清理 build/ 下超过该小时数的残留 staging-*/incoming-*/upload-*.zip
-#                      (硬杀容器/崩溃会绕过 finally 留下 ~1GB 垃圾)。
-#   · MIN_FREE_MB    : 拷贝前预检可用空间(<0 关闭)。0 = 自动按"本次需要量的 1.2 倍"判。
-SIG_RELEASE_KEEP = int(os.environ.get("CODEFENDER_SIG_RELEASE_KEEP", "2"))
-SIG_STAGING_TTL_H = float(os.environ.get("CODEFENDER_SIG_STAGING_TTL_H", "6"))
-SIG_MIN_FREE_MB = int(os.environ.get("CODEFENDER_SIG_MIN_FREE_MB", "0"))
-# SIG_RELEASE_KEEP / SIG_MIN_FREE_MB 走 /admin/config 热改（见下方 _RUNTIME_SPEC）；
-# SIG_STAGING_TTL_H 只认环境变量（需要在拷贝前早生效，不值得进热改面）。
+# ── 签名层目录语义 ──────────────────────────────────────────────────────
+# CODEFENDER_HASH_DB_DIR 现在只作**初始化种子目录**（首次 engine.signature_seed
+# 读取黑名单种子 + 白名单 sqlite），运行期不再读取它。
+# 运行期的唯一签名来源是生产签名卷 CODEFENDER_PRODUCTION_SIGNATURE_DIR
+# （默认项目根目录下 signatures/），由 engine/signature_runtime.py 管理。
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -353,7 +350,7 @@ RUNTIME_CFG_FILE = os.environ.get(
 #   ① 构建期：.dockerignore 排除 runtime_config.json；Dockerfile 只 COPY 指定文件
 #   ② 运行期：容器内 / CODEFENDER_ENV=prod 时不读、也不写运行时覆盖文件
 #      → 即使把整个项目目录挂载进容器、或镜像里就带着它，都不会生效
-#   ③ 启动期：CODEFENDER_REQUIRE_HASH_DB=1 → 三库缺一即**拒绝启动**（响的失败）
+#   ③ 启动期：CODEFENDER_REQUIRE_HASH_DB=1 → 生产签名卷缺失/损坏即**拒绝启动**（响的失败）
 #
 # 本机开发默认 dev 档位：覆盖文件照常加载，行为与引入档位前完全一致（零迁移成本）。
 
@@ -396,23 +393,26 @@ elif ENV_PROFILE != "dev" and not _env_truthy("CODEFENDER_RUNTIME_CFG_ALLOW"):
         + ("（检测到容器环境）" if detect_container() else "")
         + "；运行时覆盖文件仅在本机开发档位(CODEFENDER_ENV=dev)生效")
 
-# 过滤引擎是否为"硬要求"：1 → 三库缺一/被关闭即拒绝启动（生产建议 1）。
-# 现有实现遇到库缺失是**静默降级为纯模型**（服务照常 200、只是预检不再命中），
+# 签名层是否为"硬要求"：1 → 生产签名卷缺失/损坏即拒绝启动（生产建议 1）。
+# 旧实现遇到库缺失是**静默降级为纯模型**（服务照常 200、只是预检不再命中），
 # 开发期很方便，生产期就是漏检 —— 生产要响的失败，不要静悄悄的降级。
 REQUIRE_HASH_DB = _env_truthy("CODEFENDER_REQUIRE_HASH_DB")
+# Opt-in for verification that must also reject a missing or invalid active allowlist.
+REQUIRE_ALLOWLIST = _env_truthy("CODEFENDER_REQUIRE_ALLOWLIST")
 
 # name → (环境变量名, 类型, 是否可运行时热生效)
 #   hot=True  : 使用方都是"调用时读 config.X"，模块属性一改立刻有用
 #   hot=False : 仅启动期读取一次（如数据集构建期开关），改完必须重启进程
 _RUNTIME_SPEC = {
-    "HASH_DB_ENABLED":                 ("CODEFENDER_HASH_DB_ENABLED", "bool", True),
+    # HASH_DB_ENABLED / HASH_DB_DIR are read once at start-up (the production
+    # signature volume is opened then), so a change needs a restart.
+    "HASH_DB_ENABLED":                 ("CODEFENDER_HASH_DB_ENABLED", "bool", False),
+    "HASH_DB_DIR":                     ("CODEFENDER_HASH_DB_DIR", "str", False),
+    # Fuzzy limits are read per request by the production signature layer.
     "FUZZY_DB_ENABLED":                ("CODEFENDER_FUZZY_DB_ENABLED", "bool", True),
-    "HASH_DB_DIR":                     ("CODEFENDER_HASH_DB_DIR", "str", True),
     "FUZZY_DB_MAX_BYTES":              ("CODEFENDER_FUZZY_DB_MAX_BYTES", "int", True),
     "FUZZY_DB_TLSH_MAX_BYTES":         ("CODEFENDER_FUZZY_DB_TLSH_MAX_BYTES", "int", True),
     "FUZZY_DB_TLSH_MAX_BYTES_OFFLINE": ("CODEFENDER_FUZZY_DB_TLSH_MAX_BYTES_OFFLINE", "int", True),
-    "SIG_RELEASE_KEEP":                ("CODEFENDER_SIG_RELEASE_KEEP", "int", True),
-    "SIG_MIN_FREE_MB":                 ("CODEFENDER_SIG_MIN_FREE_MB", "int", True),
     "VIEWS_REQUIRE_ALL":               ("CODEFENDER_VIEWS_REQUIRE_ALL", "bool", False),
 }
 RUNTIME_SPEC = _RUNTIME_SPEC  # 公开别名（供 engine/app.py 校验入参使用）

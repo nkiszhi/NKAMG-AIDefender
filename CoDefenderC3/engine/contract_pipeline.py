@@ -24,10 +24,26 @@ def _prepare_sample(core, pe_path, ens, expected, include_de):
         raise ValueError("invalid or damaged PE file")
     started = time.monotonic()
     if getattr(ens, "_input_contract", None) is not None:
-        # No audited frozen-extractor adapter: never fabricate provenance.
-        core._extract_views_for_single_sample(
-            pe_path, list(ens.view_groups), include_de, expected, input_contract=ens._input_contract)
-        raise RuntimeError("audited contract-bound runtime extractor unavailable")
+        # Contract-bound bundle: build real views through the frozen extractor,
+        # exactly as staged_scan.run_contract_staged does for the Web listener.
+        # Fabricating provenance is still forbidden: features must come from the
+        # local PE and carry the contract's feature fingerprint.
+        contract = ens._input_contract
+        extractor = core._get_extractor()
+        features = extractor.extract_fast(pe_path)
+        if include_de:
+            try:
+                features.update(extractor.extract_de_only(pe_path))
+            except Exception:
+                pass  # strict contract validation will skip missing D/E views
+        required = [view for view, members in ens.view_groups.items() if members]
+        extracted = {"features": features,
+                     "feature_fingerprint": contract.feature_contract.feature_fingerprint}
+        views, meta = core._extract_views_for_single_sample(
+            pe_path, required, include_de, expected,
+            extracted_features=extracted, input_contract=contract)
+        # No MalGraph slot in the 32-model retrain bundle; no separate slow stage.
+        return views, meta, None, None, set(), time.monotonic() - started
     features = core._get_extractor().extract_fast(pe_path)
     malgraph_sample = None
     analysis_error = None
@@ -57,7 +73,7 @@ def _prepare_sample(core, pe_path, ens, expected, include_de):
 
 def _hash_result(hit, names):
     result = deepcopy(hit)
-    if names:
+    if names and result.get("Source") != "allowlist_db":
         scan_result = result.setdefault("ScanResult", {})
         hash_match = scan_result.get("HashMatch") or {}
         scan_result["VirusName"] = name_for_hash_hit(
@@ -129,8 +145,13 @@ def scan_paths(core, paths, ens, expected, include_de, formatter):
     return results
 
 
-def scan_upload(core, content, filename, include_de, formatter):
-    hit = core._hash_precheck(content, filename, len(content))
+def scan_upload(core, content, filename, include_de, formatter, *,
+                precheck="none", signatures=None):
+    """precheck="signatures" 用生产签名卷做黑/白预检；"none" 完全不预检（纯模型）。"""
+    hit = None
+    if precheck == "signatures" and signatures is not None:
+        with signatures.lookup(core) as lookup:
+            hit = lookup.upload(content, filename)
     if hit is not None:
         return _hash_result(hit, names=True)
     ens = core._load_ensemble()
@@ -154,7 +175,8 @@ def scan_upload(core, content, filename, include_de, formatter):
         return result
 
 
-def scan_directory(core, directory, recursive, include_de, formatter, names=True):
+def scan_directory(core, directory, recursive, include_de, formatter, names=True, *,
+                   precheck="none", signatures=None):
     started = time.monotonic()
     if not os.path.isdir(directory):
         raise HTTPException(400, detail=f"directory not found: {directory}")
@@ -174,9 +196,13 @@ def scan_directory(core, directory, recursive, include_de, formatter, names=True
         raise HTTPException(404, detail="no files found in directory")
     if not pe_files:
         raise HTTPException(404, detail=f"no PE files found in directory (scanned {len(all_files)} files)")
+    if precheck == "signatures" and signatures is not None:
+        with signatures.lookup(core) as lookup:
+            checked = [(path, lookup.file(path)) for path in pe_files]
+    else:
+        checked = [(path, None) for path in pe_files]
     hits, remaining = [], []
-    for pe_path in pe_files:
-        hit = core._hash_precheck_file(pe_path)
+    for pe_path, hit in checked:
         if hit is None:
             remaining.append(pe_path)
         else:

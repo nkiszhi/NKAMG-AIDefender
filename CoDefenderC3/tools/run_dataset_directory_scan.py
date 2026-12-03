@@ -197,7 +197,8 @@ def main():
                             raise RuntimeError('server exited during startup')
                         try:
                             response = client.get(f'http://127.0.0.1:{port}/readyz', timeout=2)
-                            if response.status_code == 200:
+                            if response.status_code == 200 and response.json().get('ready') is True:
+                                ready = response.json()
                                 break
                         except httpx.TransportError:
                             pass
@@ -208,8 +209,10 @@ def main():
                     health.raise_for_status()
                     info['health'] = health.json()
                     save_json(output / (name + '_health.json'), info['health'])
-                    if info['health'].get('disasm_backend') != 'smda' or info['health'].get('model_count') != 33:
-                        raise AssertionError('unexpected backend/model registry')
+                    config = client.get(f'http://127.0.0.1:{port}/admin/config')
+                    config.raise_for_status()
+                    if info['health'].get('status') != 'ok' or config.json().get('disasm_backend') != 'smda' or ready.get('model_count') != 33:
+                        raise AssertionError('unhealthy model or unexpected backend/model registry')
                     params = {'directory': str(scan_root), 'recursive': 'true', 'include_de': 'true'}
                     info['request'] = {'method': 'POST', 'url': f'http://127.0.0.1:{port}/predict-directory', 'params': params}
                     save_json(output / 'run_metadata.json', runs)

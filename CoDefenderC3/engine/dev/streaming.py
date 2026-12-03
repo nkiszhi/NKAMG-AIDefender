@@ -18,9 +18,7 @@ from engine.dev.projection import project_single
 
 
 def scan_upload_stream(core, content, filename, include_de, formatter, progress):
-    hit = core._hash_precheck(content, filename, len(content))
-    if hit is not None:
-        return pipeline._hash_result(hit, names=True)
+    # The development contract is pure model: no signature precheck at all.
     ens = core._load_ensemble()
     expected = core._infer_expected_view_dims(ens)
     started = time.monotonic()

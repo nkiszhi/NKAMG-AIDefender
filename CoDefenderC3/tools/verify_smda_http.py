@@ -127,8 +127,10 @@ def main():
                         response.raise_for_status()
                         health = response.json()
                         record['health'][name] = health
-                        if health.get('disasm_backend') != 'smda':
-                            raise AssertionError('default backend not exposed as smda')
+                        config = client.get(f'http://127.0.0.1:{port}/admin/config')
+                        config.raise_for_status()
+                        if health.get('status') != 'ok' or config.json().get('disasm_backend') != 'smda':
+                            raise AssertionError('model not healthy or default backend is not SMDA')
                         for endpoint in ['predict-single', 'predict-directory']:
                             start = time.monotonic()
                             if endpoint == 'predict-single':

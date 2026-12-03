@@ -60,16 +60,20 @@ SUBSYSTEM_NAMES = {
 
 
 # ================================================================ 单个哈希
-def compute_ssdeep(data):
+def compute_ssdeep(data, *, strict=False):
     """ssdeep (CTPH); 返回字符串或 None (不可用/输入过小/超限)"""
-    if not SSDEEP_AVAILABLE or not data or len(data) < SSDEEP_MIN_BYTES:
+    if not data or len(data) < SSDEEP_MIN_BYTES or len(data) > FUZZY_MAX_BYTES:
         return None
-    if len(data) > FUZZY_MAX_BYTES:
+    if not SSDEEP_AVAILABLE:
+        if strict:
+            raise RuntimeError("ssdeep implementation unavailable")
         return None
     try:
         h = ppdeep.hash(data)
         return h if h and h != "3::" else None
     except Exception:
+        if strict:
+            raise
         return None
 
 
@@ -115,7 +119,7 @@ def normalize_ssdeep_db_key(ssdeep):
     return s.replace(":", SSDEEP_DB_SEP) if ":" in s else s
 
 
-def compute_tlsh_db_key(data, max_bytes=None):
+def compute_tlsh_db_key(data, max_bytes=None, *, strict=False):
     """计算"库口径" TLSH, 用于查 fuzzy 库 sigs_tlsh 表。
 
     与 compute_tlsh 的区别: (1) 返回 't1'+70hex 小写; (2) max_bytes 单独限流
@@ -129,15 +133,21 @@ def compute_tlsh_db_key(data, max_bytes=None):
     try:
         return normalize_tlsh_db_key(tlsh_mod.hash_bytes(data))
     except Exception:
+        if strict:
+            raise
         return None
 
 
-def compute_imphash(data, pe_obj=None):
+def compute_imphash(data, pe_obj=None, *, strict=False):
     """PE 导入表哈希 (pefile); 非 PE 或解析失败返回 None
 
     pe_obj: 可选已解析的 pefile.PE 实例 (C5: 复用解析结果, 避免重复解析)
     """
-    if not PEFILE_AVAILABLE or not data:
+    if not data:
+        return None
+    if not PEFILE_AVAILABLE:
+        if strict:
+            raise RuntimeError("PE implementation unavailable")
         return None
     try:
         if pe_obj is not None:
@@ -147,10 +157,12 @@ def compute_imphash(data, pe_obj=None):
         pe = pefile.PE(data=data)
         return pe.get_imphash()
     except Exception:
+        if strict:
+            raise
         return None
 
 
-def compute_authentihash(data):
+def compute_authentihash(data, *, strict=False):
     """PE Authenticode 哈希: 清零 CheckSum 与 Security Directory 条目后 SHA256 全文件"""
     if not data:
         return None
@@ -178,6 +190,8 @@ def compute_authentihash(data):
 
         return hashlib.sha256(bytes(buf)).hexdigest()
     except Exception:
+        if strict:
+            raise
         return None
 
 

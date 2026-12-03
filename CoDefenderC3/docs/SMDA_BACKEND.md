@@ -78,7 +78,7 @@ GPU Dockerfile 默认轮子为 `torch 2.5.1+cu121` / `torchvision 0.20.1+cu121`�
 ## 5. 验证
 
 ```bash
-curl http://127.0.0.1:18002/health
+curl http://127.0.0.1:18002/admin/config
 curl -X POST "http://127.0.0.1:18002/predict-single?include_de=true" -F "file=@sample.exe"
 python -B tools/verify_smda_http.py --sample /data/sample.exe --report docs/test-records/smda-http-new.json
 ```

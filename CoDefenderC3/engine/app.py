@@ -21,15 +21,12 @@ import json
 import logging
 import os
 import re
-import shutil
-import sqlite3
 import sys
 import tempfile
 import time
 import traceback
 import uuid
 import zipfile
-import zlib
 from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime
@@ -60,8 +57,8 @@ from engine.naming import name_for_hash_hit
 _SCANER_DIR = os.path.join(config.ROOT, "scaner")
 if _SCANER_DIR not in sys.path:
     sys.path.insert(0, _SCANER_DIR)
-import scanner as nkrepo_scanner  # noqa: E402
-import staticinfo as nkrepo_staticinfo  # noqa: E402  # fuzzy 哈希计算 (ppdeep/pefile 缺失自动降级)
+import scanner as nkrepo_scanner  # noqa: E402  # 生产签名层共用这套扫描器（分片路由/归一化）
+import staticinfo as nkrepo_staticinfo  # noqa: E402  # 生产签名层共用这套模糊哈希计算
 
 try:
     import torch
@@ -994,322 +991,39 @@ def _tmp_upload(suffix: str = ".bin"):
 
 
 # =============================================================================
-#  nkrepo SHA256 + MD5 哈希库预检（命中直出 Malicious，跳过模型）
-#  + fuzzy 模糊哈希库第三/四级预检（ssdeep / imphash / authentihash / tlsh）
+#  生产签名层（黑名单 + 白名单）
+#  ---------------------------------------------------------------------------
+#  旧的 nkrepo 哈希库（SHA256/MD5/fuzzy 三族，落在 CODEFENDER_HASH_DB_DIR 下）
+#  已整体退役：运行期唯一的签名来源是生产签名卷（engine/signature_runtime.py），
+#  CODEFENDER_HASH_DB_DIR 现在只作首次初始化的种子目录。
 # =============================================================================
 
-_sha256_db = None
-_md5_db = None
-_fuzzy_db = None
+def _engine_mode() -> str:
+    """当前检测链路形态 —— 一句话回答"预检到底生效没有"。
 
-
-def _active_sig_dir() -> str:
-    """解析当前生效的签名库目录（版本化发布后的单一代码路径）。
-
-    优先级：HASH_DB_DIR/current（symlink，Linux 生产用）
-          → HASH_DB_DIR/releases/CURRENT 指针文件（Windows 无符号链接权限时的回退）
-          → HASH_DB_DIR 本身（首次部署 / 未做过版本化发布）。
+    model_only    : 没有可用的生产签名卷（开发入口 / 卷缺失已降级 / 预检被关闭）
+    hash_db+model : 生产签名卷就绪，黑白库预检生效
     """
-    root = config.HASH_DB_DIR
-    cur = os.path.join(root, "current")
-    if os.path.isdir(cur):  # isdir 会穿透 symlink
-        try:
-            return os.path.realpath(cur)
-        except OSError:
-            pass
-    ptr = os.path.join(root, "releases", "CURRENT")
-    if os.path.isfile(ptr):
-        try:
-            with open(ptr, "r", encoding="utf-8") as f:
-                ver = f.read().strip()
-            d = os.path.join(root, "releases", ver)
-            if ver and os.path.isdir(d):
-                return d
-        except OSError:
-            pass
-    return root
+    from engine import signature_runtime
+    return signature_runtime.state()["mode"]
 
 
-def _copy_sig_family(src_dir: str, dst_dir: str, base: str) -> bool:
-    """复制一族签名库（<base>.db.shards/ + <base>.db.bloom/）到 staging。
-
-    排除 -wal/-shm 残留与 *.legacy/*.tmp；任一 shards 目录存在即返回 True。
-    """
-    ok = False
-    for suffix in (".db.shards", ".db.bloom"):
-        src = os.path.join(src_dir, base + suffix)
-        if not os.path.isdir(src):
-            continue
-        ok = True
-
-        def _ignore(_src, names, _suffix=suffix):
-            return [n for n in names
-                    if n.endswith(("-wal", "-shm", ".legacy", ".tmp"))]
-
-        shutil.copytree(src, os.path.join(dst_dir, base + suffix),
-                        ignore=_ignore, dirs_exist_ok=True)
-    return ok
-
-
-def _vacuum_shards(db_obj, sids) -> Dict[str, Any]:
-    """对指定分片逐个 VACUUM（回收 INSERT 造成的页碎片）。失败仅告警不阻断。"""
-    t0 = time.time()
-    done = 0
-    for sid in sids:
-        p = db_obj._shard_path(sid)
-        if not os.path.exists(p):
-            continue
-        try:
-            c = sqlite3.connect(p)
-            try:
-                c.execute("VACUUM")
-            finally:
-                c.close()
-            done += 1
-        except sqlite3.Error as e:
-            logging.getLogger("codefender.engine").warning(
-                "[sigupdate] VACUUM 分片失败(忽略) %s: %s", p, e)
-    return {"vacuumed_shards": done, "seconds": round(time.time() - t0, 1)}
-
-
-# ──────────────────────────────────────────────────────────────────
-# 签名库发布的空间管理（防止容器可写层被 releases/ 累积撑爆）
-# ──────────────────────────────────────────────────────────────────
-
-def _dir_bytes(path: str) -> int:
-    """目录总字节数（不跟随符号链接；单文件也接受）。"""
-    if os.path.isfile(path):
-        try:
-            return os.path.getsize(path)
-        except OSError:
-            return 0
-    total = 0
-    for dirpath, _dirs, files in os.walk(path, followlinks=False):
-        for n in files:
-            try:
-                total += os.path.getsize(os.path.join(dirpath, n))
-            except OSError:
-                pass
-    return total
-
-
-def _sig_families_bytes(root: str, fams) -> int:
-    """本次发布要拷贝的源库体量（<fam>.db.shards + <fam>.db.bloom）。"""
-    total = 0
-    for fam in fams:
-        for suffix in (".db.shards", ".db.bloom"):
-            p = os.path.join(root, fam + suffix)
-            if os.path.isdir(p):
-                total += _dir_bytes(p)
-    return total
-
-
-def _ensure_free_space(root: str, need_bytes: int, log) -> None:
-    """拷贝前预检可用空间；不足则**早失败**（避免拷到一半 ENOSPC 留下半成品）。
-
-    阈值：CODEFENDER_SIG_MIN_FREE_MB 显式指定绝对值，否则取 need*1.2（VACUUM
-    还会额外占一份临时空间，故留 20% 余量）。
-    """
-    try:
-        free = shutil.disk_usage(root).free
-    except OSError:
-        return
-    required = (config.SIG_MIN_FREE_MB * 1024 * 1024) if config.SIG_MIN_FREE_MB > 0 \
-        else int(need_bytes * 1.2)
-    if free < required:
-        raise HTTPException(507, detail=(
-            "签名库目录可用空间不足，拒绝开始发布（避免拷贝中途撑爆容器）。"
-            f" 需要≈{required / 1e6:.0f}MB，可用={free / 1e6:.0f}MB，"
-            f"目录={root}。请先清理 {os.path.join(root, 'releases')} 下的历史版本 "
-            "或调小 CODEFENDER_SIG_RELEASE_KEEP。"))
-    log.info("[sigupdate] 空间预检通过: 可用=%.1fGB 需要≈%.1fGB (目录=%s)",
-             free / 1e9, required / 1e9, root)
-
-
-def _releases_storage(root: str) -> Dict[str, Any]:
-    """releases/ 现状快照（版本数 + 占用），用于观测容器空间增长。"""
-    rel_dir = os.path.join(root, "releases")
-    info: Dict[str, Any] = {"versions": 0, "releases_mb": 0.0}
-    if not os.path.isdir(rel_dir):
-        return info
-    try:
-        names = [n for n in os.listdir(rel_dir)
-                 if n.startswith("v") and os.path.isdir(os.path.join(rel_dir, n))]
-    except OSError:
-        return info
-    info["versions"] = len(names)
-    info["releases_mb"] = round(_dir_bytes(rel_dir) / 1e6, 1)
-    return info
-
-
-def _prune_releases(root: str, keep: int, protect, log) -> List[str]:
-    """只保留 releases/ 下最新的 keep 个版本目录，其余整目录删除。
-
-    - keep < 1 时按 1 处理（至少留当前版本）。
-    - protect 内的路径（realpath）永不删除：调用方应放 current 指向的目录。
-    - 版本名形如 vYYYYmmdd-HHMMSS，字典序 == 时间序，故直接排序取尾部。
-    - 删除失败只告警不抛（可能被占用），保证不影响发布主流程。
-    """
-    rel_dir = os.path.join(root, "releases")
-    if not os.path.isdir(rel_dir):
-        return []
-    keep = max(1, int(keep))
-    prot = set()
-    for p in (protect or ()):
-        if p:
-            try:
-                prot.add(os.path.realpath(p))
-            except OSError:
-                pass
-    versions = []
-    try:
-        for n in os.listdir(rel_dir):
-            p = os.path.join(rel_dir, n)
-            if n.startswith("v") and os.path.isdir(p):
-                versions.append((n, p))
-    except OSError as e:
-        log.warning("[sigupdate] 列出 releases 失败(忽略): %s", e)
-        return []
-    versions.sort(key=lambda x: x[0])
-    if len(versions) <= keep:
-        return []
-    removed: List[str] = []
-    for n, p in versions[:-keep] if keep > 0 else versions:
-        if os.path.realpath(p) in prot:
-            log.warning("[sigupdate] 跳过删除受保护的发布版本 %s (current 指向中)", n)
-            continue
-        try:
-            shutil.rmtree(p, ignore_errors=False)
-            removed.append(n)
-        except OSError as e:
-            log.warning("[sigupdate] 清理旧发布版本 %s 失败(忽略): %s", n, e)
-    if removed:
-        log.info("[sigupdate] 已清理旧发布版本 %d 个 (保留最近 %d): %s",
-                 len(removed), keep, removed)
-    return removed
-
-
-def _cleanup_stale_build(build_dir: str, ttl_hours: float, skip, log) -> List[str]:
-    """清理 build/ 下超期的 staging-*/incoming-*/upload-*.zip 残留。
-
-    用途：硬杀容器 / 崩溃会绕过 finally，把 ~1GB 的半成品永久留在可写层。
-    只删**超过 ttl_hours 且不在 skip 集合中**的条目，避免误伤并发中的更新。
-    """
-    if not os.path.isdir(build_dir):
-        return []
-    skip = set(skip or ())
-    now = time.time()
-    ttl = max(0.0, float(ttl_hours)) * 3600.0
-    removed: List[str] = []
-    try:
-        names = os.listdir(build_dir)
-    except OSError:
-        return []
-    for n in names:
-        if not (n.startswith("staging-") or n.startswith("incoming-")
-                or n.startswith("upload-")):
-            continue
-        p = os.path.join(build_dir, n)
-        if os.path.abspath(p) in skip:
-            continue
-        try:
-            age = now - os.path.getmtime(p)
-        except OSError:
-            continue
-        if age < ttl:
-            continue
-        try:
-            if os.path.isdir(p):
-                shutil.rmtree(p, ignore_errors=False)
-            else:
-                os.remove(p)
-            removed.append(n)
-        except OSError as e:
-            log.warning("[sigupdate] 清理残留 %s 失败(忽略): %s", n, e)
-    if removed:
-        log.info("[sigupdate] 已清理 build/ 残留 %d 项 (TTL=%.1fh): %s",
-                 len(removed), ttl_hours, removed)
-    return removed
-
-
-def _build_hash_dbs(sig_dir: str, log) -> Tuple[Dict[str, Any], Dict[str, str]]:
-    """按当前 config 在给定目录构建三库实例（不触碰全局引用），失败独立降级。
-
-    降级粒度：sha256 库挂 → 双哈希全降；仅 md5 库挂 → 保留 sha256 预检；
-    fuzzy/tlsh 库挂 → 独立降级，不影响双哈希预检。本函数不抛异常。
-
-    Returns:
-        ({"sha256"|"md5"|"fuzzy": db}, {"族名": "失败原因"})
-    """
-    dbs: Dict[str, Any] = {}
-    problems: Dict[str, str] = {}
-    try:
-        dbs["sha256"] = nkrepo_scanner.HashSignatureDB(
-            os.path.join(sig_dir, "sha256.db"),
-            shard_count=config.HASH_DB_SHARDS,
-            bloom_fp_rate=config.HASH_DB_FP_RATE,
-            max_open_shards=config.HASH_DB_MAX_OPEN,
-            layout=config.HASH_DB_LAYOUT,
-        )
-        log.info("[hashdb] SHA256 签名库就绪: %s 条", f"{dbs['sha256'].count:,}")
-    except Exception as e:
-        problems["sha256"] = str(e)
-        log.warning("[hashdb] SHA256 库不可用，双库降级为纯模型检测: %s", e)
-        return dbs, problems          # md5 预检依赖 sha256 的可用性判断，直接放弃
-
-    if os.path.isdir(os.path.join(sig_dir, "md5.db.shards")):
-        try:
-            dbs["md5"] = nkrepo_scanner.HashSignatureDB(
-                os.path.join(sig_dir, "md5.db"),
-                shard_count=config.HASH_DB_SHARDS,
-                bloom_fp_rate=config.HASH_DB_FP_RATE,
-                max_open_shards=config.HASH_DB_MAX_OPEN,
-                layout=config.HASH_DB_LAYOUT,
-                hash_algo="md5",
-            )
-            log.info("[hashdb] MD5 签名库就绪: %s 条", f"{dbs['md5'].count:,}")
-        except Exception as e:
-            problems["md5"] = str(e)
-            log.warning("[hashdb] MD5 库不可用，降级（仅 SHA256 预检）: %s", e)
-
-    # fuzzy 模糊哈希库 (5 表 256 分片): 独立降级, 挂了不影响 sha256/md5 预检
-    if config.FUZZY_DB_ENABLED and os.path.isdir(os.path.join(sig_dir, "fuzzy.db.shards")):
-        try:
-            dbs["fuzzy"] = nkrepo_scanner.FuzzySignatureDB(
-                os.path.join(sig_dir, "fuzzy.db"),
-                max_open_shards=config.FUZZY_DB_MAX_OPEN,
-                layout="hex",
-            )
-            log.info("[hashdb] Fuzzy 模糊哈希库就绪: %s 条 %s",
-                     f"{dbs['fuzzy'].count:,}", dbs["fuzzy"]._counts)
-        except Exception as e:
-            problems["fuzzy"] = str(e)
-            log.warning("[hashdb] Fuzzy 库不可用，降级（仅双哈希预检）: %s", e)
-    elif not config.FUZZY_DB_ENABLED:
-        log.info("[hashdb] Fuzzy 预检已禁用 (CODEFENDER_FUZZY_DB_ENABLED=0)")
-    return dbs, problems
-
-
-def _log_hash_db_summary(dbs: Dict[str, Any], log) -> None:
-    """一行总结，便于一眼确认过滤引擎的有效模式。"""
-    if not dbs:
-        log.info("[hashdb] 过滤引擎未启用 → 所有样本走模型集成（纯模型模式）")
-        return
-    log.info("[hashdb] 过滤引擎已启用: sha256=%s md5=%s fuzzy=%s",
-             f"{dbs['sha256'].count:,}" if dbs.get("sha256") is not None else "关闭",
-             f"{dbs['md5'].count:,}" if dbs.get("md5") is not None else "关闭",
-             f"{dbs['fuzzy'].count:,}" if dbs.get("fuzzy") is not None else "关闭")
+def _hash_db_state() -> Dict[str, Any]:
+    """签名层运行时状态（/health、/metrics、/admin/config 共用同一口径）。"""
+    from engine import signature_runtime
+    return signature_runtime.state()
 
 
 def _log_engine_context(log) -> None:
-    """启动横幅：档位 / 覆盖文件是否生效 / 过滤引擎是否硬要求。
+    """启动横幅：档位 / 覆盖文件是否生效 / 签名层要求。
 
-    这三个值决定"当前进程到底该跑什么形态"，是排查"配置没生效"的第一现场。
+    这三个值决定"当前进程到底跑什么形态"，是排查"配置没生效"的第一现场。
     """
-    log.info("[startup] 环境档位=%s 运行时覆盖文件=%s%s", config.ENV_PROFILE,
+    log.info("[startup] 环境档位=%s 运行时覆盖文件=%s%s",
+             config.ENV_PROFILE,
              "启用" if config.RUNTIME_CFG_FILE_ENABLED else "禁用",
-             f"（{config.RUNTIME_CFG_DISABLED_REASON}）"
-             if not config.RUNTIME_CFG_FILE_ENABLED else "")
+             (f"（{config.RUNTIME_CFG_DISABLED_REASON}）"
+              if config.RUNTIME_CFG_DISABLED_REASON else ""))
     if getattr(config, "RUNTIME_CFG_SKIPPED", False):
         log.warning("[startup] ⚠ 发现 %s，但当前档位不加载它 → 已忽略（生产档位特征，"
                     "避免开发期开关被带进容器）。要生效请用环境变量。",
@@ -1320,279 +1034,11 @@ def _log_engine_context(log) -> None:
     if getattr(config, "RUNTIME_CFG_ERROR", ""):
         log.error("[startup] runtime_config.json 解析失败，该文件已被整份忽略: %s",
                   config.RUNTIME_CFG_ERROR)
-    log.info("[startup] 过滤引擎要求=%s", "硬要求（缺库拒绝启动）"
-             if config.REQUIRE_HASH_DB else "允许降级为纯模型")
+    log.info("[startup] 签名层要求=%s", "硬要求（生产签名卷缺失或损坏即拒绝启动）"
+             if config.REQUIRE_HASH_DB else "允许降级为无签名预检（纯模型）")
 
 
-def _enforce_hash_db_requirement(dbs: Dict[str, Any], log) -> None:
-    """生产档位强校验：CODEFENDER_REQUIRE_HASH_DB=1 时缺库就拒绝启动。
-
-    动机：本项目对"哈希库缺失"的历史行为是**静默降级为纯模型**——服务照常返回
-    200、样本照常出分，只是预检再也不命中。开发期这很方便；生产期这是漏检，
-    而且签名目录写错、挂载漏掉都完全没人发现。生产要的是响的失败。
-    抛出的异常会冒泡到模块 import → uvicorn 退出 → supervisord 反复重试，
-    在 `docker logs` / `supervisorctl status` 里一眼可见。
-    """
-    if not config.REQUIRE_HASH_DB:
-        return
-    if not config.HASH_DB_ENABLED:
-        raise RuntimeError(
-            "[hashdb] CODEFENDER_REQUIRE_HASH_DB=1（过滤引擎为硬要求）与 "
-            "CODEFENDER_HASH_DB_ENABLED=0（关闭哈希预检）冲突：生产档位不允许纯模型模式。\n"
-            "  · 想跑纯模型对照（本机开发）：CODEFENDER_ENV=dev + 去掉 REQUIRE_HASH_DB，"
-            "或用 dev_model_only.cmd / dev_model_only.sh 启动\n"
-            "  · 生产要降级为纯模型：改 codefender.ini 的 environment=，"
-            "显式把 CODEFENDER_REQUIRE_HASH_DB 设为 0")
-    want = ["sha256", "md5"] + (["fuzzy"] if config.FUZZY_DB_ENABLED else [])
-    missing = [k for k in want if dbs.get(k) is None]
-    if missing:
-        raise RuntimeError(
-            f"[hashdb] CODEFENDER_REQUIRE_HASH_DB=1：要求以 {want} 全部就绪，但缺失 {missing}。\n"
-            f"  签名库目录={_active_sig_dir()}\n"
-            f"  · Docker：签名库已在构建期打进镜像，容器内 {_active_sig_dir()} 应直接含 "
-            f"sha256.db.shards / md5.db.shards / fuzzy.db.shards（**不要**用 -v 挂宿主机目录，"
-            f"挂载会让容器读到与镜像脱钩的旧库）；镜像不对就重新构建："
-            f"python docker/stage_signatures.py && docker build\n"
-            f"  · 首次部署：靠 /update-signatures 完成一次发布（releases/v<ts> + current）\n"
-            f"  · 确实想允许降级：把 CODEFENDER_REQUIRE_HASH_DB 设为 0")
-    log.info("[hashdb] 硬要求校验通过：%s 全部就绪", want)
-
-
-def _init_hash_dbs():
-    """启动时初始化哈希库（默认失败自动降级为纯模型模式，功能不回退）。
-
-    ⚠️ 历史坑（2026-09-23）：本函数曾漏写 `global _fuzzy_db`，赋值落到局部变量，
-    fuzzy 库照常加载并打印"就绪"，但模块全局恒为 None → fuzzy/tlsh 预检静默失效。
-    现在三库统一由 _build_hash_dbs 返回、在同一处赋值，结构上不再可能漏项。
-
-    ⚠️ 降级行为在 CODEFENDER_REQUIRE_HASH_DB=1（生产推荐）下被禁用：缺库即拒绝启动，
-    见 _enforce_hash_db_requirement。
-    """
-    global _sha256_db, _md5_db, _fuzzy_db
-    log = logging.getLogger("codefender.engine")
-    if not config.HASH_DB_ENABLED:
-        _enforce_hash_db_requirement({}, log)     # 生产档位下这里会直接抛错
-        log.info("[hashdb] 哈希库预检已禁用 (CODEFENDER_HASH_DB_ENABLED=0)")
-        log.info("[hashdb] 过滤引擎未启用 → 所有样本走模型集成（纯模型模式）")
-        return
-    dbs, problems = _build_hash_dbs(_active_sig_dir(), log)
-    with _STATE_LOCK:
-        _sha256_db = dbs.get("sha256")
-        _md5_db = dbs.get("md5")
-        _fuzzy_db = dbs.get("fuzzy")
-    if problems:
-        log.warning("[hashdb] 启动时降级的族: %s", problems)
-    _log_hash_db_summary(dbs, log)
-    _enforce_hash_db_requirement(dbs, log)
-
-
-_init_hash_dbs()
 _log_engine_context(logging.getLogger("codefender.engine"))
-
-
-def _engine_mode() -> str:
-    """当前检测链路形态 —— 一句话回答"预检到底生效没有"。
-
-    model_only            : 三库全关/全不可用 → 所有样本走模型集成
-    hash_db+model         : config 声明的族全部就绪（sha256/md5[/fuzzy]）
-    hash_db_partial+model : 部分族缺失，剩余族仍在预检（如只有 sha256 可用）
-    """
-    have = {"sha256": _sha256_db, "md5": _md5_db, "fuzzy": _fuzzy_db}
-    if not config.HASH_DB_ENABLED or all(v is None for v in have.values()):
-        return "model_only"
-    want = ["sha256", "md5"] + (["fuzzy"] if config.FUZZY_DB_ENABLED else [])
-    return "hash_db+model" if all(have[k] is not None for k in want) \
-        else "hash_db_partial+model"
-
-
-def _hash_db_state() -> Dict[str, Any]:
-    """三库运行时状态（/health、/metrics、/admin/config 共用同一口径）。
-
-    enabled=True 但某族 count 为 None = 该族加载失败已降级，不是"没生效"。
-    """
-    return {
-        "enabled": bool(config.HASH_DB_ENABLED),
-        "fuzzy_enabled": bool(config.FUZZY_DB_ENABLED),
-        "mode": _engine_mode(),
-        "dir": _active_sig_dir(),
-        "sha256": _sha256_db.count if _sha256_db is not None else None,
-        "md5": _md5_db.count if _md5_db is not None else None,
-        "fuzzy": _fuzzy_db.count if _fuzzy_db is not None else None,
-    }
-
-
-def _close_hash_dbs() -> int:
-    """摘掉三库全局引用并关闭句柄，返回成功关闭的数量。"""
-    global _sha256_db, _md5_db, _fuzzy_db
-    with _STATE_LOCK:
-        olds = [_sha256_db, _md5_db, _fuzzy_db]
-        _sha256_db, _md5_db, _fuzzy_db = None, None, None
-    closed = 0
-    for db in olds:
-        if db is None:
-            continue
-        try:
-            db.close()
-            closed += 1
-        except Exception as e:
-            logging.getLogger("codefender.engine").warning(
-                "[hashdb] 关闭旧库句柄失败(忽略): %s", e)
-    return closed
-
-
-def _reload_hash_dbs(reason: str = "") -> Dict[str, Any]:
-    """按当前 config 值重建三库引用 —— 免重启切换过滤引擎的落地点。
-
-    **先建后换**：新实例装载完成前旧库继续承接查询，不留"配置已改、查询还是旧行为"
-    的空窗。实测整库装载约 9s，若先摘引用再建，这 9s 内所有样本都会走模型集成 ——
-    正是"改了配置却没生效/行为对不上"的经典错觉来源。
-    两套句柄短暂共存可以接受（分片均为只读，max_open_shards=16 的 LRU 上限不变），
-    旧句柄只在新实例就位后才关闭。
-
-    关闭方向（HASH_DB_ENABLED=0）无需装载，直接释放引用，瞬时生效。
-    """
-    global _sha256_db, _md5_db, _fuzzy_db
-    log = logging.getLogger("codefender.engine")
-    tag = f" ({reason})" if reason else ""
-
-    if not config.HASH_DB_ENABLED:
-        closed = _close_hash_dbs()
-        log.info("[hashdb] 过滤引擎已关闭%s → 纯模型模式（释放 %d 个旧句柄）", tag, closed)
-        if config.REQUIRE_HASH_DB:
-            # 运行时热切换是显式运维动作，不阻止；但生产档位下必须喊出来：
-            # 这是内存内生效、重启进程即恢复全引擎，绝不落盘（见 config.save_runtime_cfg_file）。
-            log.warning("[hashdb] ⚠ 生产档位(REQUIRE_HASH_DB=1)下被运行时关闭哈希预检"
-                        "%s → 当前为纯模型模式；重启进程即恢复全引擎", tag)
-        return _hash_db_state()
-
-    dbs, problems = _build_hash_dbs(_active_sig_dir(), log)
-    with _STATE_LOCK:
-        olds = [_sha256_db, _md5_db, _fuzzy_db]
-        _sha256_db = dbs.get("sha256")
-        _md5_db = dbs.get("md5")
-        _fuzzy_db = dbs.get("fuzzy")
-
-    closed = 0
-    for db in olds:
-        if db is None:
-            continue
-        try:
-            db.close()
-            closed += 1
-        except Exception as e:
-            log.warning("[hashdb] 关闭旧库句柄失败(忽略): %s", e)
-
-    _log_hash_db_summary(dbs, log)
-    st = _hash_db_state()
-    log.info("[hashdb] 配置热切换完成%s: mode=%s enabled=%s sha256=%s md5=%s fuzzy=%s (关闭旧句柄 %d 个)",
-             tag, st["mode"], st["enabled"], st["sha256"], st["md5"], st["fuzzy"], closed)
-    if problems:
-        log.warning("[hashdb] 热切换中降级的族: %s", problems)
-        if config.REQUIRE_HASH_DB:
-            log.error("[hashdb] ⚠ 生产档位要求三库齐备，但热切换后有族不可用: %s。"
-                      "旧库已释放，当前处于降级形态；建议修复后再次热切换或重启进程。",
-                      problems)
-    return st
-
-
-def _lookup_hashes(md5_hex: str, sha256_hex: str, file_size: int):
-    """双库查询：先 SHA256（更抗碰撞、覆盖广）后 MD5（补漏老样本哈希）。
-
-    Returns:
-        (hit_dict, source) 命中时；否则 (None, None)。source ∈ {"sha256_db", "md5_db"}
-    """
-    if _sha256_db is None and _md5_db is None:
-        return None, None
-    hits, source = None, None
-    if _sha256_db is not None:
-        hits = _sha256_db.check_hash(sha256_hex, file_size=file_size)
-        source = "sha256_db"
-    if not hits and _md5_db is not None:
-        hits = _md5_db.check_hash(md5_hex, file_size=file_size)
-        source = "md5_db"
-    if not hits:
-        return None, None
-    return hits[0], source
-
-
-def _compute_fuzzy_hashes(content: bytes) -> Dict[str, Optional[str]]:
-    """计算预检用的 fuzzy 哈希（单项失败/缺依赖自动降级为 None）。
-
-    - ssdeep: ppdeep 纯 Python, 仅对 ≤ FUZZY_DB_MAX_BYTES 的文件计算 (默认 256KB,
-      上游实测 1MB≈24s, 预检为同步路径必须限流; 超限跳过——截断数据算出的
-      ssdeep 与库中全文件签名不匹配, 无意义)
-    - imphash / authentihash: 仅 PE 样本, pefile 解析毫秒级, 不限大小
-    """
-    out: Dict[str, Optional[str]] = {"ssdeep": None, "imphash": None, "authentihash": None}
-    try:
-        if len(content) <= config.FUZZY_DB_MAX_BYTES:
-            out["ssdeep"] = nkrepo_staticinfo.compute_ssdeep(content)
-    except Exception:
-        pass
-    try:
-        out["imphash"] = nkrepo_staticinfo.compute_imphash(content)
-    except Exception:
-        pass
-    try:
-        out["authentihash"] = nkrepo_staticinfo.compute_authentihash(content)
-    except Exception:
-        pass
-    return out
-
-
-def _compute_tlsh_key(content: bytes, max_bytes: Optional[int] = None) -> Optional[str]:
-    """第四级 tlsh 的库口径键 ('t1'+70hex 小写); 超限/不可用返回 None
-
-    独立于 _compute_fuzzy_hashes: tlsh 纯 Python 实测 ~0.53 MB/s，只在
-    ssdeep/imphash/authentihash 全未命中时才调用，按档位限流:
-    在线单文件 FUZZY_DB_TLSH_MAX_BYTES (默认 1MB) / 离线批量 FUZZY_DB_TLSH_MAX_BYTES_OFFLINE (默认 16MB)。
-    """
-    try:
-        return nkrepo_staticinfo.compute_tlsh_db_key(
-            content, max_bytes=max_bytes if max_bytes is not None
-            else config.FUZZY_DB_TLSH_MAX_BYTES)
-    except Exception:
-        return None
-
-
-def _lookup_fuzzy(content: bytes, file_size: int, tlsh_max_bytes: Optional[int] = None):
-    """第三/四级预检：fuzzy 模糊哈希库。
-
-    级序（任一级命中即返回）:
-      ssdeep → imphash → authentihash → tlsh
-
-    前三项一起算出后查一次；全部未命中才计算 tlsh（纯 Python 实测 ~0.53 MB/s，
-    只在"前三级都没命中"时才付这份代价，按 tlsh_max_bytes 档位限流：
-    在线默认 1MB / 离线批量默认 16MB）。
-
-    带 file_size 做大小比对——imphash/vhash/tlsh 类哈希对常见壳/运行时/近似样本
-    存在碰撞（TLSH 更是局部敏感哈希, 不同文件可同值），大小校验可显著抑制误报。
-
-    Returns:
-        (hit_dict, "fuzzy_db") 命中时；否则 (None, None)。
-    """
-    if _fuzzy_db is None:
-        return None, None
-    fz = _compute_fuzzy_hashes(content)
-    try:
-        hits = _fuzzy_db.check_by_computed_hashes(
-            ssdeep=fz.get("ssdeep"),
-            imphash_hex=fz.get("imphash"),
-            authentihash_hex=fz.get("authentihash"),
-            file_size=file_size,
-        ) if any(fz.values()) else []
-        if not hits:
-            # 第四级: tlsh（字符串型, 需库口径 't1'+70hex 小写）
-            tlsh_key = _compute_tlsh_key(content, max_bytes=tlsh_max_bytes)
-            if tlsh_key:
-                hits = _fuzzy_db.check_by_computed_hashes(
-                    tlsh=tlsh_key, file_size=file_size)
-    except Exception as e:
-        logging.getLogger("codefender.engine").warning("[hashdb] fuzzy 查询异常(忽略): %s", e)
-        return None, None
-    if not hits:
-        return None, None
-    return hits[0], "fuzzy_db"
 
 
 def _build_hash_hit_result(md5_hex: str, sha256_hex: str, crc32: str,
@@ -1615,54 +1061,6 @@ def _build_hash_hit_result(md5_hex: str, sha256_hex: str, crc32: str,
             "HashMatch": {k: v for k, v in hit.items() if k not in ("name", "size")},
         },
     }
-
-
-def _hash_precheck(content: bytes, file_name: str, file_size: int) -> Optional[Dict[str, Any]]:
-    """内存四级预检（/predict-single 用）：sha256 → md5 → fuzzy(ssdeep/imphash/authentihash) → tlsh，任一命中返回结果 dict，全部未命中返回 None。"""
-    if _sha256_db is None and _md5_db is None and _fuzzy_db is None:
-        return None
-    md5_hex, _sha1_hex, sha256_hex = nkrepo_scanner.compute_hashes_bytes(content)
-    crc32 = format(zlib.crc32(content) & 0xFFFFFFFF, "08x")
-    hit, source = _lookup_hashes(md5_hex, sha256_hex, file_size)
-    if hit is None:
-        hit, source = _lookup_fuzzy(content, file_size)
-    if hit is None:
-        return None
-    return _build_hash_hit_result(md5_hex, sha256_hex, crc32, file_name, file_size, hit, source)
-
-
-def _hash_precheck_file(path: str) -> Optional[Dict[str, Any]]:
-    """流式四级哈希预检（/predict-directory 用，1MB 分块避免整文件载入内存）。
-
-    fuzzy 级需要文件内容算哈希: 未命中双哈希库后才读文件（绝大多数干净文件
-    走不到这一步），读入上限 64MB 防御异常大文件；tlsh 用离线档限流
-    FUZZY_DB_TLSH_MAX_BYTES_OFFLINE（默认 16MB，实测 ~0.53 MB/s ≈ ≤30s/文件）。
-    """
-    if _sha256_db is None and _md5_db is None and _fuzzy_db is None:
-        return None
-    md5_h, sha256_h = hashlib.md5(), hashlib.sha256()
-    size = 0
-    crc = 0
-    with open(path, "rb") as f:
-        while chunk := f.read(1024 * 1024):
-            md5_h.update(chunk)
-            sha256_h.update(chunk)
-            crc = zlib.crc32(chunk, crc)
-            size += len(chunk)
-    md5_hex, sha256_hex = md5_h.hexdigest(), sha256_h.hexdigest()
-    crc32 = format(crc & 0xFFFFFFFF, "08x")
-    hit, source = _lookup_hashes(md5_hex, sha256_hex, size)
-    if hit is None and _fuzzy_db is not None and size <= 64 * 1024 * 1024:
-        try:
-            with open(path, "rb") as f:
-                content = f.read()
-            hit, source = _lookup_fuzzy(
-                content, size, tlsh_max_bytes=config.FUZZY_DB_TLSH_MAX_BYTES_OFFLINE)
-        except OSError:
-            hit, source = None, None
-    if hit is None:
-        return None
-    return _build_hash_hit_result(md5_hex, sha256_hex, crc32, os.path.basename(path), size, hit, source)
 
 
 # =============================================================================
@@ -1711,13 +1109,14 @@ def metrics() -> Dict[str, Any]:
     m["models_loaded"] = bool(_ENSEMBLE)
     if _ENSEMBLE:
         m["model_count"] = _ENSEMBLE.K
-    # 过滤引擎状态（与 /health 同口径）
+    # 签名层状态（与 /health 同口径）
     _hdb = _hash_db_state()
     m["hash_db_enabled"] = _hdb["enabled"]
     m["hash_db_mode"] = _hdb["mode"]
-    m["hash_db_sha256"] = _hdb["sha256"] or 0
-    m["hash_db_md5"] = _hdb["md5"] or 0
-    m["hash_db_fuzzy"] = _hdb["fuzzy"] or 0
+    m["signature_volume"] = _hdb["volume"]
+    m["allowlist_enabled"] = _hdb["allowlist_enabled"]
+    m["black_version"] = _hdb["black_version"]
+    m["white_version"] = _hdb["white_version"]
     return m
 
 
@@ -1910,355 +1309,6 @@ def reload_model(
 
 
 # ──────────────────────────────────────────────────────────────────
-# 签名库周更上传（hdb 一条龙：导入 → finalize → 校验 → VACUUM → 发布 → 热切换）
-# 上传的是 ClamAV hdb 系明文文件（3 字段行喂 sha256/md5 库，8 字段行喂 fuzzy 库，
-# 一个文件混装即可）。全程在 staging 副本上操作，最后一步才原子换引用，失败自动保留旧库。
-# ──────────────────────────────────────────────────────────────────
-
-def _sig_families() -> List[str]:
-    """需要参与更新的库族名（md5 目录缺失时自动跳过，与 _init_hash_dbs 行为一致）。"""
-    fams = ["sha256"]
-    if os.path.isdir(os.path.join(_active_sig_dir(), "md5.db.shards")):
-        fams.append("md5")
-    if config.FUZZY_DB_ENABLED and os.path.isdir(
-            os.path.join(_active_sig_dir(), "fuzzy.db.shards")):
-        fams.append("fuzzy")
-    return fams
-
-
-def _build_sig_instances(sig_dir: str) -> Dict[str, Any]:
-    """按 _init_hash_dbs 同参数在指定目录构建三个库实例（任何一族失败即抛异常，不降级——
-    发布路径不允许半残状态，与启动时的降级语义不同）。"""
-    out: Dict[str, Any] = {}
-    out["sha256"] = nkrepo_scanner.HashSignatureDB(
-        os.path.join(sig_dir, "sha256.db"),
-        shard_count=config.HASH_DB_SHARDS,
-        bloom_fp_rate=config.HASH_DB_FP_RATE,
-        max_open_shards=config.HASH_DB_MAX_OPEN,
-        layout=config.HASH_DB_LAYOUT,
-    )
-    if os.path.isdir(os.path.join(sig_dir, "md5.db.shards")):
-        out["md5"] = nkrepo_scanner.HashSignatureDB(
-            os.path.join(sig_dir, "md5.db"),
-            shard_count=config.HASH_DB_SHARDS,
-            bloom_fp_rate=config.HASH_DB_FP_RATE,
-            max_open_shards=config.HASH_DB_MAX_OPEN,
-            layout=config.HASH_DB_LAYOUT,
-            hash_algo="md5",
-        )
-    if config.FUZZY_DB_ENABLED and os.path.isdir(os.path.join(sig_dir, "fuzzy.db.shards")):
-        out["fuzzy"] = nkrepo_scanner.FuzzySignatureDB(
-            os.path.join(sig_dir, "fuzzy.db"),
-            max_open_shards=config.FUZZY_DB_MAX_OPEN,
-            layout="hex",
-        )
-    return out
-
-
-def _detect_source_format(sample_path: str) -> str:
-    """探测签名源文件格式: 'csv' / 'hashbase9' / 'clamav-hdb'（以首个有效行为准）。
-
-    - csv:       日更 CSV（cn_vt*.csv, 22 列, 表头含 sha256/md5/ssdeep）
-    - hashbase9: sha256:size:name:ssdeep:tlsh:md5:rich:authentihash:imphash:
-    - clamav-hdb: sha256:size:name[:ssdeep:vhash:authentihash:imphash:rich[:tlsh]]
-    """
-    with open(sample_path, "r", encoding="utf-8-sig", errors="ignore") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            low = line.lower()
-            if "," in line and "sha256" in low and ("md5" in low or "ssdeep" in low):
-                return "csv"
-            # 无表头 CSV 兜底: 逗号分段里出现 64 位 hex 字段
-            if line.count(",") >= 5:
-                cells = [t.strip().lower() for t in line.split(",")]
-                if any(len(t) == 64 and all(ch in "0123456789abcdef" for ch in t)
-                       for t in cells):
-                    return "csv"
-            parts = line.split(":")
-            if len(parts) < 9:
-                return "clamav-hdb"
-            f5 = parts[5].strip().lower()
-            if len(f5) == 32 and all(ch in "0123456789abcdef" for ch in f5):
-                return "hashbase9"
-            return "clamav-hdb"
-    return "clamav-hdb"
-
-
-def _detect_hashbase_format(sample_path: str) -> bool:
-    """（兼容旧接口）True = hashBase 9 字段 hdb。"""
-    return _detect_source_format(sample_path) == "hashbase9"
-
-
-@app.post("/update-signatures")
-def update_signatures(
-    file: Optional[UploadFile] = File(
-        None, description="上传单个 .csv / .hdb 或 .zip（内含多个）"),
-    dir_path: Optional[str] = Query(
-        default=None,
-        description="服务器本地目录（含日更 CSV 或 00.hdb~ff.hdb，如挂载的 hashBase），与 file 二选一"),
-    week_id: Optional[str] = Query(
-        default=None,
-        description="周/日标识（如 2026W39 或 20260923）：imported_files 以 <week_id>__<文件名> 登记，每次必须换新"),
-    malicious_only: bool = Query(
-        default=True,
-        description="CSV 源专用：跳过无任何威胁标注（category/family/kav/defender/vt）的行"),
-    vacuum: bool = Query(
-        default=True, description="是否对受影响分片执行 VACUUM（增量更新建议开）"),
-) -> Dict[str, Any]:
-    """上传/指向签名源（日更 CSV / hdb）→ staging 导入 → 校验 → 发布 releases/v<ts> → 热切换。
-
-    源格式自动探测（逐文件）：
-    输入支持单个文件 / .zip 包 / 服务器本地目录。imported_files 以 <week_id>__<文件名>
-    登记，同名文件重复投递不会被去重误跳；行级幂等由 INSERT OR IGNORE 保证，
-    同一批数据重复喂也安全。重复提交同一输入 → inserted=0 → no_new_rows 不发布。
-    """
-    log = logging.getLogger("codefender.engine")
-    if not config.HASH_DB_ENABLED:
-        raise HTTPException(400, detail="hash db disabled (CODEFENDER_HASH_DB_ENABLED=0)")
-    # 直接函数调用（测试/脚本）时未传的形参是 FastAPI 的 File/Query 标记对象而非 None,
-    # 统一归一化为"实际值或默认值", 否则标记对象恒为真会误判参数二选一
-    upload_name = getattr(file, "filename", None) if file is not None else None
-    if not isinstance(upload_name, str):
-        upload_name = None
-    if not isinstance(dir_path, str):
-        dir_path = None
-    if not isinstance(week_id, str):
-        week_id = None
-    malicious_only = malicious_only if isinstance(malicious_only, bool) else True
-    vacuum = vacuum if isinstance(vacuum, bool) else True
-    has_upload = bool(upload_name)
-    if has_upload == bool(dir_path):
-        raise HTTPException(400, detail="file(上传 .csv/.hdb/.zip) 与 dir_path(本地目录) 必须二选一")
-
-    root = config.HASH_DB_DIR
-    build_dir = os.path.join(root, "build")
-    os.makedirs(build_dir, exist_ok=True)
-    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-    staging = os.path.join(build_dir, f"staging-{ts}")
-    incoming_dir = os.path.join(build_dir, f"incoming-{ts}")
-    # 0) 空间管理：先清掉上次崩溃/硬杀留下的 build/ 残留（跳过本次自己的两个目录）
-    _cleanup_stale_build(build_dir, config.SIG_STAGING_TTL_H,
-                         skip={os.path.abspath(staging), os.path.abspath(incoming_dir)},
-                         log=log)
-    week = "".join(ch for ch in (week_id or "") if ch.isalnum() or ch in "-_") or ts
-    old_counts: Dict[str, Optional[int]] = {}
-    new_counts: Dict[str, int] = {}
-    inserted_rows: Dict[str, int] = {}
-    fmt_count: Dict[str, int] = {}
-    csv_stats: Dict[str, int] = {}
-    zip_tmp: Optional[str] = None
-    src_exts = (".csv", ".hdb")
-
-    try:
-        # 2) 收集签名源文件（本地目录 / zip 解包 / 单文件上传，统一落位并带周前缀）
-        src_dir = _active_sig_dir()
-        fams = _sig_families()
-        if not fams:
-            raise HTTPException(500, detail="当前签名库目录缺少 sha256.db.shards，无法更新")
-        os.makedirs(staging, exist_ok=True)
-        os.makedirs(incoming_dir, exist_ok=True)
-        sources: List[str] = []
-        if dir_path:
-            if not os.path.isdir(dir_path):
-                raise HTTPException(400, detail=f"dir_path 不是目录: {dir_path}")
-            sources = [os.path.join(dir_path, n) for n in sorted(os.listdir(dir_path))
-                       if n.lower().endswith(src_exts)]
-        else:
-            raw_name = os.path.basename(file.filename)
-            if os.path.sep in raw_name or "/" in raw_name or raw_name.startswith("."):
-                raise HTTPException(400, detail=f"非法文件名: {raw_name!r}")
-            if raw_name.lower().endswith(".zip"):
-                zip_tmp = os.path.join(build_dir, f"upload-{ts}.zip")
-                with open(zip_tmp, "wb") as out:
-                    shutil.copyfileobj(file.file, out, length=1024 * 1024)
-                try:
-                    with zipfile.ZipFile(zip_tmp) as zf:
-                        for info in zf.infolist():
-                            member = os.path.basename(info.filename)
-                            if not member.lower().endswith(src_exts) or member.startswith("."):
-                                continue
-                            dest = os.path.join(incoming_dir, f"{week}__{member}")
-                            with zf.open(info) as fsrc, open(dest, "wb") as fdst:
-                                shutil.copyfileobj(fsrc, fdst, length=1024 * 1024)
-                            sources.append(dest)
-                except zipfile.BadZipFile:
-                    raise HTTPException(400, detail="zip 文件损坏")
-            elif raw_name.lower().endswith(src_exts):
-                dest = os.path.join(incoming_dir, f"{week}__{raw_name}")
-                with open(dest, "wb") as out:
-                    shutil.copyfileobj(file.file, out, length=1024 * 1024)
-                sources = [dest]
-            else:
-                raise HTTPException(400, detail=f"仅接受 .csv/.hdb/.zip 文件，收到: {raw_name!r}")
-        sources = [p for p in sources if os.path.getsize(p) > 0]
-        if not sources:
-            raise HTTPException(400, detail="输入中未找到任何非空 .csv/.hdb 文件")
-        # 拷贝前预检可用空间：staging 是全量拷贝(~1GB)，空间不足应早失败而非拷到一半 ENOSPC
-        _ensure_free_space(root, _sig_families_bytes(src_dir, fams), log)
-        for fam in fams:
-            if not _copy_sig_family(src_dir, staging, fam):
-                raise HTTPException(500, detail=f"复制 {fam} 库失败: {src_dir} 缺少分片目录")
-
-        # 3) staging 上构建实例并导入（逐文件格式探测；record_name 带周前缀防 basename 去重）
-        before_dbs = _build_sig_instances(staging)
-        dirty: Dict[str, set] = {}
-        try:
-            for fam, db in before_dbs.items():
-                old_counts[fam] = db.count
-                inserted_rows[fam] = 0
-            for path in sources:
-                rec = os.path.basename(path) if not dir_path \
-                    else f"{week}__{os.path.basename(path)}"
-                fmt = _detect_source_format(path)
-                fmt_count[fmt] = fmt_count.get(fmt, 0) + 1
-                if fmt == "csv":
-                    per_fam = nkrepo_scanner.import_csv_signatures(
-                        path, before_dbs, record_name=rec, malicious_only=malicious_only,
-                        stats=csv_stats)
-                    for fam, n in per_fam.items():
-                        inserted_rows[fam] += int(n)
-                elif fmt == "hashbase9":
-                    for fam, db in before_dbs.items():
-                        inserted_rows[fam] += int(db.import_hashbase_hdb(path, record_name=rec))
-                else:
-                    for fam, db in before_dbs.items():
-                        inserted_rows[fam] += int(db.import_hdb(path, record_name=rec))
-            print(f"[sigupdate] %d 个源文件, 格式分布={fmt_count}, week={week}" % len(sources))
-            log.info("[sigupdate] 输入 %d 个文件, 格式分布=%s, week=%s, malicious_only=%s",
-                     len(sources), fmt_count, week, malicious_only)
-            if csv_stats:
-                log.info("[sigupdate] CSV 统计: %s", csv_stats)
-            # dirty 必须在 finalize 之前采集（finalize 会清空 _bloom_dirty）
-            for fam, db in before_dbs.items():
-                dirty[fam] = set(db._bloom_dirty)
-                db.finalize()
-            new_counts = {fam: db.count for fam, db in before_dbs.items()}
-        finally:
-            for db in before_dbs.values():
-                try:
-                    db.close()
-                except Exception:
-                    pass
-
-        # 4) 幂等检查：零新增 = 输入已在库中，不发布
-        if sum(inserted_rows.values()) == 0:
-            return {"status": "no_new_rows",
-                    "detail": "所有输入均未产生新签名（行级去重），未发布新版本",
-                    "files": len(sources), "week": week, "formats": fmt_count,
-                    "csv_stats": csv_stats, "counts": new_counts}
-
-        # 5) 校验：各库计数不得回退（对照在线旧库；在线库缺席时仅要求 staging 自洽）
-        with _STATE_LOCK:
-            cur = {"sha256": _sha256_db, "md5": _md5_db, "fuzzy": _fuzzy_db}
-        for fam, old_db in cur.items():
-            if fam in new_counts and old_db is not None and new_counts[fam] < old_db.count:
-                raise HTTPException(409, detail=(
-                    f"{fam} 库计数回退: {new_counts[fam]:,} < {old_db.count:,}，拒绝发布"))
-
-        # 6) VACUUM 受影响分片（fuzzy 的 dirty 是 (ftype, sid) 对，分片号取 sid 并集）
-        vac_info: Dict[str, Any] = {}
-        if vacuum:
-            vac_dbs = _build_sig_instances(staging)
-            try:
-                for fam, db in vac_dbs.items():
-                    sids = {sid for (_ft, sid) in dirty[fam]} if fam == "fuzzy" \
-                        else dirty[fam]
-                    sids = sorted(s for s in sids if isinstance(s, int))
-                    if sids:
-                        vac_info[fam] = _vacuum_shards(db, sids)
-            finally:
-                for db in vac_dbs.values():
-                    try:
-                        db.close()
-                    except Exception:
-                        pass
-
-        # 7) 发布：staging → releases/v<ts>（同卷 rename，原子）；current 指向它
-        rel_dir = os.path.join(root, "releases")
-        release = os.path.join(rel_dir, f"v{ts}")
-        os.makedirs(rel_dir, exist_ok=True)
-        os.rename(staging, release)
-        try:
-            link = os.path.join(root, "current")
-            if os.path.islink(link):
-                os.remove(link)
-            elif os.path.isdir(link):
-                # 已有实体目录（旧布局残留）：不能覆盖，退化为指针文件
-                raise OSError("current 为实体目录")
-            os.symlink(release, link)
-        except OSError:
-            # Windows 无符号链接权限等场景：用 releases/CURRENT 指针文件兜底
-            with open(os.path.join(rel_dir, "CURRENT"), "w", encoding="utf-8") as f:
-                f.write(f"v{ts}")
-        # 8) 热切换：直接从发布目录构建新实例，校验通过后换全局引用（失败保留旧库）
-        new_dbs = _build_sig_instances(release)
-        try:
-            for fam, db in new_dbs.items():
-                if db.count != new_counts[fam]:
-                    raise RuntimeError(f"发布后 {fam} 计数不一致: {db.count} != {new_counts[fam]}")
-        except Exception:
-            for db in new_dbs.values():
-                try:
-                    db.close()
-                except Exception:
-                    pass
-            raise
-
-        replaced: Dict[str, Any] = {}
-        with _STATE_LOCK:
-            globals_map = {"sha256": "_sha256_db", "md5": "_md5_db", "fuzzy": "_fuzzy_db"}
-            for fam, gname in globals_map.items():
-                if fam in new_dbs:
-                    replaced[gname] = globals()[gname]
-                    globals()[gname] = new_dbs[fam]
-        log.info("[sigupdate] %d 个源文件 (week=%s, 格式=%s) 已发布并热切换: %s → %s",
-                 len(sources), week, fmt_count, old_counts, new_counts)
-        # 9) 空间管理：清理超出保留数的历史发布版本（current/release 指向的永不删）
-        storage = _releases_storage(root)
-        pruned = _prune_releases(root, config.SIG_RELEASE_KEEP, {release}, log)
-        storage["pruned"] = len(pruned)
-        storage["kept_after"] = storage.get("versions", 0) - len(pruned)
-        try:
-            du = shutil.disk_usage(root)
-            storage["disk_free_gb"] = round(du.free / 1e9, 2)
-            storage["disk_total_gb"] = round(du.total / 1e9, 2)
-        except OSError:
-            pass
-        return {
-            "status": "published",
-            "files": len(sources),
-            "week": week,
-            "formats": fmt_count,
-            "csv_stats": csv_stats,
-            "release": release,
-            "active_dir": release,
-            "rows_inserted": inserted_rows,
-            "counts": {"before": old_counts, "after": new_counts},
-            "vacuum": vac_info,
-            "pruned_releases": pruned,
-            "storage": storage,
-            "note": "已热切换，无需重启。回滚：将 current 指回上一版本目录后重启进程（重启会经 _active_sig_dir 解析回旧版）。",
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        log.error("update-signatures 失败:\n%s", traceback.format_exc())
-        raise HTTPException(500, detail=f"update failed: {e}")
-    finally:
-        if os.path.isdir(staging):
-            shutil.rmtree(staging, ignore_errors=True)
-        if os.path.isdir(incoming_dir):
-            shutil.rmtree(incoming_dir, ignore_errors=True)
-        if zip_tmp and os.path.isfile(zip_tmp):
-            try:
-                os.remove(zip_tmp)
-            except OSError:
-                pass
-
-
-# ──────────────────────────────────────────────────────────────────
 # 运行时配置（免重启改配置）
 # ──────────────────────────────────────────────────────────────────
 # 背景：config.py 的常量在 import 时从 env 读一次。环境变量类的问题（CMD 语法、
@@ -2267,7 +1317,8 @@ def update_signatures(
 #
 # 与 /update-signatures、/reload-model 一致，本端点不做鉴权，生产请置于内网/网关之后。
 
-_CONFIG_HOT_KEYS = {"HASH_DB_ENABLED", "FUZZY_DB_ENABLED", "HASH_DB_DIR"}
+# 签名库的版本切换只经 /update-signatures 原子发布，运行期没有可热切换的对象。
+_CONFIG_HOT_KEYS: set = set()
 _CONFIG_META_KEYS = {"PERSIST", "RESET", "RELOAD_FILE", "RELOAD_FROM_ENV"}
 
 
@@ -2375,9 +1426,7 @@ def admin_config_set(payload: Dict[str, Any] = Body(default={})) -> Dict[str, An
 
         # 3) 受影响的运行期对象重建：过滤引擎三库是唯一需要在进程内重建的重对象
         touched = set(applied) | set(restored) | set(file_applied)
-        hdb = _reload_hash_dbs(
-            "admin/config: " + ",".join(sorted(touched))) if (touched & _CONFIG_HOT_KEYS) \
-            else _hash_db_state()
+        hdb = _hash_db_state()
 
         only_cold = sorted(k for k in (touched & set(config.RUNTIME_SPEC))
                            if not config.RUNTIME_SPEC[k][2])
@@ -2677,156 +1726,6 @@ async def _batch_scan_samples(pe_paths, ens, expected_view_dims, include_de=Fals
 
 
 
-async def _predict_directory_unprotected(
-    directory: str = Query(..., description="服务器端目录绝对路径"),
-    recursive: bool = Query(default=True, description="是否递归扫描子目录"),
-    include_de: bool = Query(
-        default=False,
-        description="批量模式下默认关闭D/E特征提取以加速",
-    ),
-) -> Dict[str, Any]:
-    """批量扫描目录下所有 PE 样本，返回逐文件检测结果。"""
-    if not os.path.isdir(directory):
-        raise HTTPException(status_code=400, detail=f"directory not found: {directory}")
-
-    # 收集所有文件（不再依赖扩展名过滤）
-    all_files: List[str] = []
-    walk_root = directory
-    for dirpath, _dirnames, filenames in os.walk(walk_root):
-        for fn in filenames:
-            all_files.append(os.path.join(dirpath, fn))
-        if not recursive:
-            break  # 仅扫描顶层目录
-
-    if not all_files:
-        raise HTTPException(status_code=404, detail="no files found in directory")
-
-    # 通过读取文件头来判断是否为PE文件（支持无扩展名或非标准扩展名的PE文件）
-    pe_files: List[str] = []
-    skipped_non_pe: int = 0
-    for fpath in all_files:
-        if _is_valid_pe(fpath):
-            pe_files.append(fpath)
-        else:
-            skipped_non_pe += 1
-
-    if not pe_files:
-        raise HTTPException(
-            status_code=404, 
-            detail=f"no PE files found in directory (scanned {len(all_files)} files, {skipped_non_pe} non-PE)"
-        )
-
-    if len(pe_files) > MAX_BATCH_FILES:
-        raise HTTPException(
-            status_code=400,
-            detail=f"too many files: {len(pe_files)} > {MAX_BATCH_FILES}",
-        )
-
-    # ── SHA256 + MD5 哈希库预检：命中直出 Malicious（不占模型批量额度）──
-    hash_hits: List[Dict[str, Any]] = []
-    remaining_files: List[str] = []
-    for fpath in pe_files:
-        hit = _hash_precheck_file(fpath)
-        if hit is not None:
-            hit["FilePath"] = fpath
-            hash_hits.append(hit)
-        else:
-            remaining_files.append(fpath)
-
-    # 2. 并发信号量 + 4. 指标埋点
-    start_t = time.time()
-    try:
-        async with _SCAN_SEMAPHORE:
-            # 模型加载阶段计时（全部命中时跳过模型加载）
-            model_load_start = time.time()
-            if remaining_files:
-                ens = _load_ensemble()
-                expected_view_dims = _infer_expected_view_dims(ens)
-            else:
-                ens = None
-                expected_view_dims = {}
-            model_load_time = time.time() - model_load_start
-
-            # 批量扫描阶段计时 - 仅未命中样本进模型批量（可能为空）
-            batch_scan_start = time.time()
-            if remaining_files:
-                results = await _batch_scan_samples(remaining_files, ens, expected_view_dims, include_de)
-            else:
-                results = []
-            batch_scan_time = time.time() - batch_scan_start
-
-            # 合并结果：哈希命中在前，模型结果在后
-            results = hash_hits + results
-            
-            # Calculate per-sample average time and add to results
-            successful_count = sum(1 for r in results if r.get("Status") != -1)
-            if successful_count > 0:
-                avg_per_sample = batch_scan_time / successful_count
-                for r in results:
-                    if r.get("Status") != -1:
-                        r["ProcessingTime"] = round(avg_per_sample, 3)
-
-        # 统计结果
-        error_count = sum(1 for r in results if r.get("Status") == -1 and r.get("StatusLabel") == "Error")
-        timeout_count = sum(1 for r in results if r.get("Status") == -1 and r.get("StatusLabel") == "Timeout")
-        malicious_count = sum(1 for r in results if r.get("IsMalicious") and r.get("Status") != -1)
-        benign_count = sum(1 for r in results if not r.get("IsMalicious") and r.get("Status") != -1)
-        
-        # 单样本处理时间统计
-        sample_times = [r.get("ProcessingTime", 0.0) for r in results if r.get("ProcessingTime") and r.get("Status") != -1]
-        min_sample_time = min(sample_times) if sample_times else 0.0
-        max_sample_time = max(sample_times) if sample_times else 0.0
-        avg_sample_time = sum(sample_times) / len(sample_times) if sample_times else 0.0
-        sorted_times = sorted(sample_times)
-        median_sample_time = sorted_times[len(sorted_times) // 2] if sorted_times else 0.0
-
-        # 总体时间统计
-        total_elapsed = time.time() - start_t
-        elapsed_ms = round(total_elapsed * 1000, 1)
-        
-        with _METRICS_LOCK:
-            _METRICS["predict_dir_ok"] += 1
-            _METRICS["scan_files_total"] += len(pe_files)
-            _METRICS["scan_files_malicious"] += malicious_count
-            _METRICS["scan_files_benign"] += benign_count
-            _METRICS["last_predict_ms"] = elapsed_ms
-
-        summary = {
-            "TotalFiles": len(pe_files),
-            "TotalFilesInDirectory": len(all_files),  # 目录中所有文件数
-            "SkippedNonPE": skipped_non_pe,           # 跳过的非PE文件数
-            "ScannedFiles": len(results) - error_count - timeout_count,
-            "MaliciousCount": malicious_count,
-            "BenignCount": benign_count,
-            "ErrorCount": error_count,
-            "TimeoutCount": timeout_count,
-            "Directory": directory,
-            # 新增详细时间统计
-            "Timing": {
-                "TotalTime": round(total_elapsed, 3),          # 总耗时(秒)
-                "ModelLoadTime": round(model_load_time, 3),    # 模型加载时间(秒)
-                "BatchScanTime": round(batch_scan_time, 3),    # 批量扫描时间(秒)
-                "AvgSampleTime": round(avg_sample_time, 3),    # 平均每样本时间(秒)
-                "MedianSampleTime": round(median_sample_time, 3),  # 中位数样本时间(秒)
-                "MinSampleTime": round(min_sample_time, 3),
-                "MaxSampleTime": round(max_sample_time, 3),
-                "Throughput": round(len(pe_files) / total_elapsed, 3) if total_elapsed > 0 else 0.0,  # 样本/秒
-            },
-        }
-
-        return {
-            "Summary": summary,
-            "Results": results,
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        with _METRICS_LOCK:
-            _METRICS["predict_dir_error"] += 1
-        raise HTTPException(status_code=500, detail=str(e)) from e
-
-
-
 # This fragment is installed into engine/app.py by patch_runtime.py.
 # It deliberately uses the base image's existing feature/model functions.
 from engine.scan_runtime import ScanRuntime, ScanBusy, ScanTimeout
@@ -2842,11 +1741,13 @@ _SCAN_RUNTIME = ScanRuntime(
 
 
 def _scan_uploaded_sync(content, filename, include_de, on_progress=None):
-    # Older v8 images have no signature precheck. Preserve whichever pipeline
-    # the base image actually provides instead of importing newer dependencies.
-    precheck = globals().get('_hash_precheck')
-    if precheck:
-        hit = precheck(content, filename, len(content))
+    # Signature precheck comes from the shared production store (black list first,
+    # then the SHA-256 allowlist). No store means no precheck at all.
+    from engine import signature_runtime
+    store = signature_runtime.get_store(sys.modules[__name__])
+    if store is not None and store.enabled:
+        with store.lookup(sys.modules[__name__]) as lookup:
+            hit = lookup.upload(content, filename)
         if hit is not None:
             return hit
     ens = _load_ensemble()
@@ -2860,9 +1761,9 @@ def _scan_uploaded_sync(content, filename, include_de, on_progress=None):
         return run_staged(globals(), path, filename, len(content), ens, expected, include_de, on_progress)
 
 
-async def _run_guarded(operation, *args):
+async def _run_guarded(operation, *args, **kwargs):
     try:
-        return await _SCAN_RUNTIME.run(operation, *args)
+        return await _SCAN_RUNTIME.run(operation, *args, **kwargs)
     except ScanBusy as error:
         raise HTTPException(429, detail=str(error), headers={'Retry-After': '3'}) from error
     except ScanTimeout as error:
@@ -2955,14 +1856,19 @@ def _directory_in_thread(directory, recursive, include_de):
     # Shared real-row pipeline runs inside main's guarded worker, never on the
     # HTTP event loop. The formatter and hash naming retain main's Web contract.
     from engine.contract_pipeline import scan_directory
-    return scan_directory(sys.modules[__name__], directory, recursive, include_de, format_scan_result, names=False)
+    from engine import signature_runtime
+    store = signature_runtime.get_store(sys.modules[__name__])
+    kwargs = ({"precheck": "signatures", "signatures": store}
+              if (store is not None and store.enabled) else {"precheck": "none"})
+    return scan_directory(sys.modules[__name__], directory, recursive, include_de,
+                          format_scan_result, names=False, **kwargs)
 
 
 @app.post('/predict-directory')
 async def predict_directory(
     directory: str = Query(..., description='服务器端目录绝对路径'),
     recursive: bool = Query(default=True),
-    include_de: bool = Query(default=False),
+    include_de: bool = Query(default=DEFAULT_INCLUDE_DE),
 ) -> Dict[str, Any]:
     return await _run_guarded(_directory_in_thread, directory, recursive, include_de)
 
@@ -2972,4 +1878,10 @@ async def predict_directory(
 web_app = app
 web_app.state.inference_core = sys.modules[__name__]
 from engine.contract_app import create_app
-app = create_app(sys.modules[__name__], development=False)
+from engine.signature_routes import register_signature_routes
+from engine import signature_runtime
+
+# The Web-compatible listener shares the production signature store: one
+# volume, one version pointer, one ZIP-based daily update on both listeners.
+register_signature_routes(web_app, lambda: signature_runtime.get_store(sys.modules[__name__]))
+app = create_app(sys.modules[__name__], development=False, production=True)

@@ -7,13 +7,15 @@
 | 脚本 | 用途与边界 |
 |---|---|
 | `docker/build.sh` | 暂存签名库 → 检查上下文 → 默认构建基于 `multiscan_basic_v3` 的 CPU SMDA 全引擎 |
-| [docker/build_smda_cpu.sh](../docker/build_smda_cpu.sh) | 三族源布局门禁 → 暂存 → COPY 预检 → CPU SMDA 完整签名库镜像 |
-| [docker/check_signature_layout.py](../docker/check_signature_layout.py) | 只读检查三族目录、非空元数据与数据分片，不验证 SQLite schema/签名质量 |
-| `docker/stage_signatures.py` | 解析当前签名发布目录，生成独立构建暂存树；不是在线更新接口 |
+| [docker/build_smda_cpu.sh](../docker/build_smda_cpu.sh) | 校验并直接复制项目根目录的完整运行卷 → 构建只监听生产端口的 CPU SMDA 镜像，不打包种子 |
+| [docker/check_signature_layout.py](../docker/check_signature_layout.py) | 只读检查签名目录、非空元数据与数据分片，不验证 SQLite schema/签名质量 |
+| `docker/stage_signatures.py` | 为需要种子的旧构建解析当前签名发布目录；不是在线更新接口 |
+| [docker/stage_signature_volume.py](../docker/stage_signature_volume.py) | CPU 生产构建内部工具；检查项目根目录的离线卷和镜像内版本/库表 |
 | `docker/check_context.py` | 核对 Dockerfile 的 COPY 源和忽略规则 |
 | `docker/check_requirements.py` | 静态扫描第三方导入和 requirements 覆盖；不是安装/运行测试 |
 | `docker/check_model_imports.py` | 模型模块导入探针；不加载全部权重做推理 |
-| `docker/test_api.sh` | 探针/只读管理冒烟，可选快速单文件/目录请求 |
+| [docker/test_production_api.py](../docker/test_production_api.py) | 生产入口全接口验收；管理写测试仅限一次性容器和签名卷 |
+| `docker/test_api.sh` | 旧多入口探针，可选快速单文件/目录请求，不作为 CPU 生产验收 |
 | `docker/Dockerfile.runtime`、`patch_runtime.py`、`runtime_endpoints.py` | 旧镜像增量兼容工具；不能替代当前三监听器标准部署 |
 | `docker/patch_progress.py` | 旧部署补丁；当前代码已有 Web 流式进度，不作为常规安装步骤 |
 
@@ -28,22 +30,29 @@ python docker/check_model_imports.py
 bash docker/build.sh codefender-c3:prod --progress=plain
 ```
 
-`build.sh` 的第一个参数为镜像标签，剩余参数传给 `docker build`；可用 `PYTHON=/path/to/python` 指定本机解释器。它默认构建标准 Dockerfile。CPU SMDA 全引擎使用专用 `bash docker/build_smda_cpu.sh codefender-c3:smda-cpu --progress=plain`；CPU 纯模型和 GPU 变体仍按对应 Dockerfile 显式构建。
+`build.sh` 的第一个参数为镜像标签，剩余参数传给 `docker build`；可用 `PYTHON=/path/to/python` 指定本机解释器。它默认构建标准 Dockerfile。CPU SMDA 全引擎使用专用脚本，直接使用项目根目录已初始化且停止写入的签名运行卷；CPU 纯模型和 GPU 变体仍按对应 Dockerfile 显式构建。
+
+```bash
+bash docker/build_smda_cpu.sh codefender-c3:smda-cpu --progress=plain
+```
+
+CPU 生产脚本内含上下文预检；成功构建后容器直接读镜像内的卷，无需运行初始化命令。
 
 预检其他 Dockerfile：
 
 ```bash
 python docker/check_context.py --dockerfile Dockerfile.smda --context . --list-copy
-# CPU 完整签名库镜像需先运行 stage_signatures.py
+# GPU serve 仍需要暂存种子；下面的检查不证明 Docker 多阶段构建可运行
+python docker/stage_signatures.py
 python docker/check_signature_layout.py --sig-dir .docker_build/signatures
-python docker/check_context.py --dockerfile Dockerfile.smda.cpu-serve --context . --list-copy
-# GPU serve 需要先暂存签名库；检查器用于 COPY 源检查，不证明 Docker 多阶段构建可运行
 python docker/check_context.py --dockerfile Dockerfile.smda.gpu --context . --list-copy
 ```
 
 代码、模型与标准签名库通过构建进入镜像。改宿主源文件、重新打同名 tag 或仅 restart 旧容器，都不会让旧容器自动使用新的镜像文件系统；需重建容器。
 
 ## 3. API 冒烟
+
+CPU 生产交付见 [P10 打包和全接口验收](DOCKER_P10.md)。下文是旧多入口的基础探针，不覆盖模型重载或签名发布。
 
 需要 Bash、curl 和可解析 JSON 的 Python：
 
@@ -60,7 +69,7 @@ BASE_URL=http://127.0.0.1:18002 bash docker/test_api.sh --dir /data/samples
 | `CURL_NOPROXY` | `localhost,127.0.0.1,::1` | 本机绕过代理；空字符串关闭这一设置 |
 | `--sample` | 无 | 样本路径在运行脚本的机器上 |
 | `--dir` | 无 | 样本目录在模型服务/容器内 |
-| `--expect-prod` | 关闭 | 仅断言 `/health.env=prod`；不证明服务在容器内或哈希预检已开启 |
+| `--expect-prod` | 关闭 | 仅断言 `/admin/config.env_profile=prod`；不证明服务在容器内或哈希预检已开启 |
 
 ### 实际覆盖
 
@@ -80,8 +89,8 @@ BASE_URL=http://127.0.0.1:18002 bash docker/test_api.sh --dir /data/samples
 
 ## 4. 最短排查路径
 
-1. 模型 `/readyz`；确认 URL、端口映射、`pid` / `model_path`。
+1. 模型 `/readyz`；确认 URL、端口映射、`/admin/config` 的 `pid` 和 `/health` 的 `model_path`。
 2. `docker logs` 和 `/var/log/supervisor/codefender_err.log`。
-3. `/health.disasm_backend` 与依赖/授权；共享入口默认 SMDA，显式 bn 才走 BinaryNinja。
+3. `/admin/config.disasm_backend` 与依赖/授权；共享入口默认 SMDA，显式 bn 才走 BinaryNinja。
 4. 对签名库查看 `engine_mode`、`require_hash_db` 及三个库状态，不硬编码历史条数。
 5. 管理/变更回归在独立环境执行并保存新报告，不覆盖历史证据。
