@@ -117,8 +117,12 @@ def _run_smda(sample_path, output_path, timeout):
         result['timing']['disassembly_features_seconds'] = round(time.monotonic() - started, 3)
     started = time.monotonic()
     try:
-        from models.MalGraph_2022.utils import extract_cfg_and_fcg
-        result['malgraph'] = extract_cfg_and_fcg(sample_path, {})
+        # The 2026 retrain was trained against the strict graph semantics
+        # (de-duplicated edges, API call edges recovered from the block
+        # instruction list, raw API names).  The base extractor drops those
+        # edges, so the served graph would not match the trained model.
+        from feature_extraction.smda_graph_strict import extract_training_graph
+        result['malgraph'] = extract_training_graph(sample_path, timeout=max(30, timeout))
         if not result['malgraph']:
             result['errors']['malgraph'] = 'No valid MalGraph features'
     except Exception as error:

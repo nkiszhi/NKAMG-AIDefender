@@ -82,6 +82,31 @@ gunzip -c codefender-c3-smda-p10.tar.gz | docker load
 docker run -d --name codefender -p 8000:8000 codefender-c3:smda-p10
 ```
 
+## 4.1 MalGraph（33 模型版）
+
+```bash
+# 1) 固定运行时：把重训用的 SMDA 5.0.2 整个目录放进镜像
+mkdir -p /app/_tools/smda-5.0.2
+cp -a <训练环境的 smda 5.0.2 runtime 目录>/. /app/_tools/smda-5.0.2/
+
+# 2) MalGraph 权重与词表
+mkdir -p /app/p10/malgraph
+cp best_checkpoint.pt /app/p10/malgraph/
+cp train_external_function_name_vocab.jsonl /app/p10/malgraph/
+
+# 3) 33 模型 bundle 与融合策略（必须成对放置：融合策略在 bundle 同目录自动加载）
+cp trained_models_runtime_mg.pkl /app/p10/
+cp fusion_policy_mg.json        /app/p10/fusion_policy.json
+```
+
+**解释器 ABI**：固定的 SMDA 运行时里的 `lief` 是 CPython 3.11 的二进制扩展，
+镜像的解释器必须是 **Python 3.11**（3.10 加载会报 `undefined symbol: PyObject_Vectorcall`）。
+把镜像基线换成 3.11 **不会**改变 32 个 p10 模型的输入：实测 3.10 与 3.11 产出的
+D/E 特征与训练缓存 **200/200 逐字节一致**。
+
+运行期环境变量见 [USAGE_P10.md](USAGE_P10.md) 第 6 节；
+语义与实测差异见 [MALGRAPH_SERVING.md](MALGRAPH_SERVING.md)。
+
 ## 5. 故障排查
 
 | 现象 | 原因 / 处理 |

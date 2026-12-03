@@ -97,34 +97,46 @@ def _predict_per_model_batch(
             item.update(status="ok", score=score, prediction=int(score > 0.5))
         emit(idx, item)
 
+    def score_special_model(mname: str, view_label: str) -> None:
+        """Score a special pipeline model (MalGraph) for every real row.
+
+        The pipeline owns its own input (the CFG/FCG graph), so the model is
+        not attached to a feature view; the decision policy and the fusion
+        policy are indexed by the contract's ordered model list, so its score
+        column still has to be produced.
+        """
+        for idx in sorted(sample_views):
+            item: Dict[str, Any] = {"model": mname, "view": view_label, "engine": "special"}
+            if mname != "MalGraph":
+                item.update(status="skipped", reason="special_pipeline_not_supported")
+            elif not include_de:
+                item.update(status="skipped", reason="MalGraph requires D/E features; set include_de=true")
+            elif not pe_paths[idx]:
+                item.update(status="error", reason="missing pe_path for MalGraph inference")
+            else:
+                try:
+                    sample = (malgraph_samples or {}).get(idx)
+                    _, score, mg_meta = core._predict_malgraph_single(pe_paths[idx], sample=sample)
+                    item["malgraph_meta"] = mg_meta
+                    emit_score(idx, item, score)
+                    continue
+                except Exception as exc:
+                    item.update(status="unavailable", reason=str(exc))
+            emit(idx, item)
+
     for vname, model_names in ens.view_groups.items():
         for mname in model_names:
             if mname not in registered or (selected_models is not None and mname not in selected_models):
                 continue
             model = ens._models.get(mname)
             mtype = ens._model_types.get(mname, "unknown")
+            if mtype == "special":
+                score_special_model(mname, vname)
+                continue
             pending: List[Tuple[int, Dict[str, Any], np.ndarray]] = []
             for idx in sorted(sample_views):
                 views, view_meta = sample_views[idx]
                 item: Dict[str, Any] = {"model": mname, "view": vname, "engine": mtype}
-                if mtype == "special":
-                    if mname != "MalGraph":
-                        item.update(status="skipped", reason="special_pipeline_not_supported")
-                    elif not include_de:
-                        item.update(status="skipped", reason="MalGraph requires D/E features; set include_de=true")
-                    elif not pe_paths[idx]:
-                        item.update(status="error", reason="missing pe_path for MalGraph inference")
-                    else:
-                        try:
-                            sample = (malgraph_samples or {}).get(idx)
-                            _, score, mg_meta = core._predict_malgraph_single(pe_paths[idx], sample=sample)
-                            item["malgraph_meta"] = mg_meta
-                            emit_score(idx, item, score)
-                            continue
-                        except Exception as exc:
-                            item.update(status="unavailable", reason=str(exc))
-                    emit(idx, item)
-                    continue
                 if mtype == "skip":
                     item.update(status="skipped", reason="model_pipeline_skipped")
                     emit(idx, item)
@@ -181,6 +193,18 @@ def _predict_per_model_batch(
                 else:
                     for (idx, item, _), score in zip(entries, scores):
                         emit_score(idx, item, score)
+
+    # Special pipeline models that own no feature view still need a score
+    # column: the decision policy and the fusion policy are indexed by the
+    # contract's ordered model list, so MalGraph has to be scored even though
+    # it is not attached to any view.
+    view_members = {name for members in ens.view_groups.values() for name in members}
+    for mname in sorted(registered):
+        if ens._model_types.get(mname) != "special" or mname in view_members:
+            continue
+        if selected_models is not None and mname not in selected_models:
+            continue
+        score_special_model(mname, "special")
     return results
 
 

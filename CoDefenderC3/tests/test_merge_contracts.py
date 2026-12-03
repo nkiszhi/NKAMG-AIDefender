@@ -563,7 +563,9 @@ class PolicyTests(unittest.TestCase):
             return original_import(name, *args, **kwargs)
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CODEFENDER_NON_MALGRAPH_IR": "0"}), patch.dict(sys.modules, {
             "feature_extraction.smda_extract": SimpleNamespace(SmdaExtractor=extractor),
-            "models.MalGraph_2022.utils": SimpleNamespace(extract_cfg_and_fcg=graph),
+            # The serving path builds the MalGraph graph with the strict
+            # extractor, so the 2026 retrain sees the graph it was trained on.
+            "feature_extraction.smda_graph_strict": SimpleNamespace(extract_training_graph=graph),
         }), patch("builtins.__import__", side_effect=reject_ir):
             output = Path(directory) / "analysis.pkl"
             _run_smda("sample.exe", str(output), 30)
@@ -571,7 +573,7 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(result["errors"], {})
             np.testing.assert_array_equal(result["features"]["D01"], main_de["D01"])
             self.assertEqual(result["malgraph"], main_graph)
-            graph.assert_called_once_with("sample.exe", {})
+            graph.assert_called_once_with("sample.exe", timeout=30)
 
     def test_native_web_address_can_stay_unchanged(self):
         import configparser

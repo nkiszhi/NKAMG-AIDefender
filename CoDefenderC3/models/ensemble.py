@@ -152,15 +152,20 @@ def _load_retrain_bundle(cls, state, path, expected_input_contract=None):
     ens._model_names = list(contract.model_names)
     ens.view_groups, ens._view_indices = contract_layout(contract)
     ens._model_types = {name: contract.spec(name)["engine"] for name in contract.model_names}
-    ens._actual_kwargs = {name: contract.spec(name)["constructor"] for name in contract.model_names}
+    ens._actual_kwargs = {name: contract.spec(name).get("constructor", {}) for name in contract.model_names}
     ens.K, ens.V = len(ens._model_names), len(ens.view_groups)
     for name in contract.model_names:
         payload = trained[name]
+        spec = contract.spec(name)
         try:
-            if contract.spec(name)["engine"] == "numpy":
+            if spec["engine"] == "special":
+                # A special pipeline model (MalGraph) is scored by its own
+                # runtime; the bundle only pins the pipeline and its weights.
+                model = None
+            elif spec["engine"] == "numpy":
                 model = payload
             else:
-                model = contract.load_class(name)(**contract.spec(name)["constructor"])
+                model = contract.load_class(name)(**spec["constructor"])
                 model.load_state_dict(payload, strict=True)
                 model.eval()
             contract.validate_model(name, model, ens._actual_kwargs[name])

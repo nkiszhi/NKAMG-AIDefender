@@ -9,6 +9,7 @@
 |---|---|
 | `trained_models_runtime.pkl` | 32 个模型的 state dict + input contract（含 5 个视角的标准化器）+ decision policy |
 | `fusion_policy.json` | `fusion-policy-v1`：32×101 分位节点、top-3 = EmberDNN / SaxeBerlinDNN / MarkovCNN、堆叠器系数、阈值 0.908063 |
+| `trained_models_runtime_mg.pkl` + `fusion_policy_mg.json` | 33 模型版（多一个 MalGraph special 槽位） |
 | `ensemble.pkl` | 旧版 33 模型生产权重（仅作回退，不参与 p10 判决） |
 
 ## 2. 启动
@@ -32,11 +33,12 @@ python -m uvicorn engine.app:app --host 0.0.0.0 --port 8000
 
 ```bash
 curl -s http://127.0.0.1:8000/health
-# 期望：model_path=/app/p10/trained_models_runtime.pkl、model_count=32、view_count=15
+# 32 模型版：model_path=/app/p10/trained_models_runtime.pkl、model_count=32、view_count=15
+# 33 模型版（带 MalGraph）：model_path=/app/p10/trained_models_runtime_mg.pkl、model_count=33
 
 curl -s -F "file=@/path/sample.exe" \
   "http://127.0.0.1:8000/predict-single?include_de=true"
-# 期望：HTTP 200，返回 Score（融合分）、PerModelScores（32 个模型）
+# 期望：HTTP 200，返回 Score（融合分）、PerModelScores（32 或 33 个模型）
 ```
 
 ## 4. 判决与阈值
@@ -60,11 +62,40 @@ python -B -X utf8 CoDefenderC3/train/republish_runtime_bundle.py \
 
 然后把 `CODEFENDER_MODEL_PATH` 指向新文件并重启；同时确保同目录有匹配的 `fusion_policy.json`。
 
-## 6. MalGraph 状态
+## 6. MalGraph（33 模型版）
 
-p10 是 **32 模型**，MalGraph 不在其中（独立 special 管线）。把它加入生产需要：
-special-model schema + `run_contract_staged` 的 MalGraph 接线 + 在 calibration 上标定 override/融合。
-当前 MalGraph 正在用 v9 全量 63,716 条重训，完成后按 `P10_WEIGHTS.md` 之外的计划接入。
+2026-12 的 MalGraph 重训已完成（v9 全量 63,716 条，12 epoch），并按 **B 方案**接入：
+**D/E 特征仍用镜像自带的 SMDA 4.3.10**（32 个 p10 模型的输入与训练缓存逐字节一致），
+**只有 MalGraph 的 CFG/FCG 图**由一个固定的 SMDA 5.0.2 运行时产出（它就是该权重的训练输入）。
+
+| 文件 | 作用 |
+|---|---|
+| `trained_models_runtime_mg.pkl` | 33 个槽位：32 个 view 模型 + 1 个 `engine: "special"` 的 MalGraph 槽位（携带 checkpoint/词表/参数的引用与摘要） |
+| `fusion_policy_mg.json` | 33 模型的 `fusion-policy-v1`（分位节点、堆叠器系数、阈值） |
+| `/app/p10/malgraph/best_checkpoint.pt` | MalGraph 权重（重训产物） |
+| `/app/p10/malgraph/train_external_function_name_vocab.jsonl` | MalGraph 词表（316,298 条原始名，top-1000 生效） |
+| `/app/_tools/smda-5.0.2/` | **固定的 SMDA 5.0.2 运行时**（仅 MalGraph 的图使用） |
+
+启动时追加：
+
+```bash
+CODEFENDER_MODEL_PATH=/app/p10/trained_models_runtime_mg.pkl \
+CODEFENDER_MALGRAPH_SMDA_PATH=/app/_tools/smda-5.0.2 \
+CODEFENDER_MALGRAPH_SMDA_VERSION=5.0.2 \
+CODEFENDER_MALGRAPH_CKPT=/app/p10/malgraph/best_checkpoint.pt \
+CODEFENDER_MALGRAPH_VOCAB=/app/p10/malgraph/train_external_function_name_vocab.jsonl \
+CODEFENDER_MALGRAPH_PARAMS_JSON='{"gnn_type": "graphsage", "pool_type": "global_mean_pool", "acfg_init_dims": 11, "cfg_filters": "64-64", "fcg_filters": "64-64", "number_classes": 1, "dropout_rate": 0.2, "ablation_models": "none"}' \
+CODEFENDER_MALGRAPH_MAX_VOCAB_SIZE=1000 \
+CODEFENDER_MALGRAPH_DEVICE=cuda
+```
+
+`CODEFENDER_MALGRAPH_SMDA_VERSION` 不匹配会**直接失败**（不会悄悄用错版本出图）。
+
+验证：`GET /health` 的 `model_count` 应为 **33**，`GET /model-info` 里应出现
+`{"name": "MalGraph", "type": "special"}`。
+
+**MalGraph 需要 D/E 特征**：`include_de=false` 时 MalGraph 被跳过，该样本不会走融合
+（退回加权平均），判决仍然有效。
 
 ## 7. 接口速查
 
