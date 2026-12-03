@@ -1,0 +1,41 @@
+{
+  "schema": "published-model-manifest-v1",
+  "published_at": "2026-12-03T03:19:47Z",
+  "note": "固定文件名供热切换原地覆盖。每次更新：两个文件都替换完后再调用 /reload-model（不传 model_path）；历史版本请在目录内另存带版本号的副本。",
+  "model": {
+    "file": "trained_models_runtime.pkl",
+    "bytes": 916787387,
+    "sha256": "b58dd83ce7afd5a2d35e801c8d8b7120f09e67e183831f93e085000612a004a3",
+    "schema": "retrain-training-artifact-v2",
+    "model_count": 32,
+    "deployable": false,
+    "implementation_revision": "1004b16893e618e98249cd4c05c30f456cbafce6d84e175f63152df547563b58",
+    "source": "D:\\VM_Share\\NKAMG-AIDefender\\NKAMG-AIDefender\\CoDefenderC3\\published_model\\trained_models_runtime.pkl",
+    "republished_with": "tools/publish_bundle.py（仅改写 revision 与指纹，权重不动）"
+  },
+  "fusion": {
+    "file": "fusion_policy.json",
+    "bytes": 144663,
+    "sha256": "d2842b7fd62029c25cbc49d78ae7dd50d97e84463058db0e1b4aded1e99cef23",
+    "schema": "fusion-policy-v1",
+    "method": "quantile_top3_blend_stack",
+    "model_count": 32,
+    "top_models": [
+      "EmberDNN",
+      "SaxeBerlinDNN",
+      "MarkovCNN"
+    ],
+    "blend": 0.5,
+    "threshold": 0.9080625336793425,
+    "fingerprint": "bedb2c3f66a14cf643a25836e4e8d68359e75a76463372e447a59445220fd185"
+  },
+  "runtime": {
+    "container_model_path": "/app/published_model/trained_models_runtime.pkl",
+    "fusion_lookup": "与 bundle 同目录自动读取；不要设置 CODEFENDER_FUSION_POLICY，否则会覆盖同目录约定",
+    "required_opt_ins": [
+      "CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT=1",
+      "CODEFENDER_ALLOW_RUNTIME_MISMATCH=1"
+    ],
+    "caution": "implementation_revision 绑定 8 个源码文件；只要这些文件变化，必须用构建镜像的同一份源码重新发布 bundle，否则加载时报 revision mismatch。两个 opt-in 不能豁免该门禁。"
+  }
+}
