@@ -7,7 +7,7 @@
 #      BASE_URL=http://192.168.56.20:8000 bash docker/test_api.sh  # 打 VM 里的容器
 #      bash docker/test_api.sh --sample /path/to/x.exe             # 追加「单文件检测」
 #      bash docker/test_api.sh --dir /data/samples                 # 追加「批量目录扫描」
-#      bash docker/test_api.sh --expect-prod                       # 强制要求 env=prod（否则判 FAIL）
+#      bash docker/test_api.sh --expect-prod                       # 强制要求 /admin/config 的 env_profile=prod（否则判 FAIL）
 #      TIMEOUT=180 bash docker/test_api.sh                         # 放宽单请求超时（默认 90s）
 #
 #  测什么：GET /livez /readyz /metrics /health /model-info /admin/config
@@ -17,7 +17,7 @@
 #  代理：默认对 localhost/127.0.0.1 加 --noproxy（见下方 CURL_NOPROXY 注释）。
 #
 #  ⚠ 两个实测坑，脚本已按正确姿势写：
-#    1) /health 要统计三库条数，实测 3~6s 才返回 → 单请求超时默认 90s，别用 3s 判「没起来」。
+#    1) /health 会读取模型文件 MD5 → 单请求超时默认 90s，别用 3s 判「没起来」。
 #    2) include_de 是 **query 参数**，必须写在 URL 上（?include_de=false）。
 #       写成 -F "include_de=false" 会被当 multipart 表单字段丢弃 → D/E 特征照跑，
 #       单文件耗时从 2~3s 变成 30~130s（BinaryNinja）。docs 里旧示例就是这个错，已修。
@@ -138,34 +138,24 @@ else
   bad "/readyz" "HTTP $HTTP_CODE body=$(printf '%s' "$HTTP_BODY" | head -c 120)"
 fi
 
-# ── 2. 健康（最关键的「我到底在访问谁」判据）─────────────────────────────────
-say "2/6 健康 / 档位"
+# ── 2. 模型健康 ──────────────────────────────────────────────────────────────
+say "2/6 模型健康"
 http GET "$BASE_URL/health"
-ENV_V="$(jget env)"
-MODE_V="$(jget engine_mode)"
-REQ_HASH="$(jget require_hash_db)"
+HEALTH_V="$(jget status)"
 MODEL_PATH_V="$(jget model_path)"
-SHA_V="$(jget hash_db.sha256)"; MD5_V="$(jget hash_db.md5)"; FUZ_V="$(jget hash_db.fuzzy)"
-if [ "$HTTP_CODE" = "200" ]; then
-  ok "/health" "env=$ENV_V engine_mode=$MODE_V require_hash_db=$REQ_HASH"
-  printf '         model_path=%s\n' "$MODEL_PATH_V"
-  printf '         hash counts: sha256=%s md5=%s fuzzy=%s\n' "${SHA_V:-null}" "${MD5_V:-null}" "${FUZ_V:-null}"
+if [ "$HTTP_CODE" = "200" ] && [ "$HEALTH_V" = "ok" ]; then
+  ok "/health" "status=$HEALTH_V started_at=$(jget started_at) model_count=$(jget model_count)"
+  printf '         model_path=%s model_md5=%s\n' "$MODEL_PATH_V" "$(jget model_md5)"
 else
-  bad "/health" "HTTP $HTTP_CODE"
+  bad "/health" "HTTP $HTTP_CODE status=$HEALTH_V"
 fi
 
-if [ "$EXPECT_PROD" = "1" ]; then
-  if [ "$ENV_V" = "prod" ]; then
-    ok "container mode" "env=prod（确认是容器档位）"
-  else
-    bad "container mode" "env=$ENV_V != prod —— 你很可能在测宿主上的 dev 实例，不是容器！"
-  fi
-fi
-
-# 判据提示：容器内 env=prod / require_hash_db=true / model_path=/app/ensemble.pkl
-if [ "$MODEL_PATH_V" != "/app/ensemble.pkl" ] && [ -n "$MODEL_PATH_V" ]; then
-  printf '  [note] model_path 不是 /app/ensemble.pkl → 这不是容器内的服务（宿主 dev 实例？）\n'
-fi
+# 判据提示：容器内 env=prod；model_path 为 legacy 档 /app/ensemble.pkl
+# 或 bundle 发布档 /app/published_model/trained_models_runtime.pkl
+case "$MODEL_PATH_V" in
+  /app/ensemble.pkl|/app/published_model/trained_models_runtime.pkl|"") ;;
+  *) printf '  [note] model_path=%s 不在已知容器档位 → 可能是宿主 dev 实例\n' "$MODEL_PATH_V" ;;
+esac
 
 # ── 3. 指标 ──────────────────────────────────────────────────────────────────
 say "3/6 运行时指标"
@@ -184,7 +174,19 @@ fi
 # ── 5. 运行时配置 ────────────────────────────────────────────────────────────
 say "5/6 运行时配置"
 http GET "$BASE_URL/admin/config"
-if [ "$HTTP_CODE" = "200" ]; then ok "/admin/config" "engine_mode=$(jget engine_mode)"; else bad "/admin/config" "HTTP $HTTP_CODE"; fi
+if [ "$HTTP_CODE" = "200" ]; then
+  ENV_V="$(jget env_profile)"
+  ok "/admin/config" "env_profile=$ENV_V engine_mode=$(jget engine_mode) require_hash_db=$(jget require_hash_db)"
+  if [ "$EXPECT_PROD" = "1" ]; then
+    if [ "$ENV_V" = "prod" ]; then
+      ok "production profile" "env_profile=prod"
+    else
+      bad "production profile" "env_profile=$ENV_V != prod"
+    fi
+  fi
+else
+  bad "/admin/config" "HTTP $HTTP_CODE"
+fi
 
 # ── 6. 可选：真的跑一次推理 ──────────────────────────────────────────────────
 say "6/6 推理（可选）"

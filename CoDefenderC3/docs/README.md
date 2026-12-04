@@ -1,11 +1,11 @@
 # CoDefenderC3 启动与接口说明
 
-> **p10 最新部署**：32 模型 + top-3 融合的启动与验证见 [USAGE_P10.md](USAGE_P10.md)，镜像构建见 [DOCKER_P10.md](DOCKER_P10.md)，权重版本对照见 [P10_WEIGHTS.md](P10_WEIGHTS.md)。
+> **p10 最新部署**：32 模型 + top-3 融合的启动与验证见 [USAGE_P10.md](USAGE_P10.md)，镜像构建见 [DOCKER_P10.md](DOCKER_P10.md)，权重版本对照见 [P10_WEIGHTS.md](P10_WEIGHTS.md)。改代码后重新发布 bundle 与热切换见 [PUBLISH_BUNDLE_WORKFLOW.md](PUBLISH_BUNDLE_WORKFLOW.md)。
 
 
 核对日期：2026-11-11。[全部文档索引](INDEX.md)。
 
-CoDefenderC3 是 PE 文件检测服务。当前部署模型包含 33 个模型、15 个视图组；配置/注册表还保留 V11 候选模型，不能按源码目录数推断部署数量。实际参与推理的模型取决于特征是否可用，以 `/model-info` 和模型覆盖统计为准。
+CoDefenderC3 是 PE 文件检测服务。当前部署模型包含 33 个模型、15 个视图组；配置/注册表还保留 V11 候选模型，不能按源码目录数推断部署数量。已加载的模型数以 `/readyz` 为准；实际参与推理的模型取决于特征是否可用，以模型覆盖统计为准。`/model-info` 返回文件信息、加载状态和集成摘要，其中 `ensemble.model_count` 为实际加载的集成模型数。
 
 ## 1. 服务入口
 
@@ -17,7 +17,7 @@ CoDefenderC3 是 PE 文件检测服务。当前部署模型包含 33 个模型�
 | 生产精简 | `engine.app:app` | `127.0.0.1:18001` | 仅返回业务必需字段 |
 | 开发诊断 | `engine.dev.app:app` | `127.0.0.1:18002` | 保留分数、漂移和模型诊断，默认不开启 |
 
-**环境配置与返回协议是两件事**：`CODEFENDER_ENV=dev/prod` 控制运行配置；请求哪个入口决定返回结构。把生产入口的环境改为 `dev`，不会变成开发响应。
+**入口文件决定环境**：`engine/app.py` 是生产入口（生产精简契约 + 生产签名卷），`engine/dev/app.py` 是开发入口（诊断契约 + 纯模型），`engine/web_compat.py` 是老 Web 兼容入口。`CODEFENDER_ENV=dev/prod` 只控制运行配置文件（`runtime_config.json`）是否生效，**不再决定签名特性**。
 
 以下命令从仓库根目录进入 `CoDefenderC3/` 执行；Web 前后端命令除外。开发和生产示例均将 Web 兼容入口映射到本机 `8001`，以匹配现有 Web 配置。
 
@@ -40,7 +40,7 @@ Linux 激活命令为 `source .venv/bin/activate`。已有可用环境时可跳�
 
 ### 2.2 启动共享模型服务（推荐）
 
-本例关闭哈希预检，全部样本走模型；同时禁用运行时覆盖文件，避免旧的 `runtime_config.json` 覆盖启动参数。
+本例启动 **开发入口**（`engine/dev/app.py`）+ Web 兼容入口 + 生产入口。开发入口是纯模型诊断契约；生产入口（`engine/app.py`）在没有初始化生产签名卷时按 `CODEFENDER_REQUIRE_HASH_DB=0` 降级为无签名预检。本例同时禁用运行时覆盖文件，避免旧的 `runtime_config.json` 覆盖启动参数。
 
 **Windows PowerShell：**
 
@@ -73,7 +73,13 @@ CODEFENDER_ENABLE_DEV_API=1 CODEFENDER_DEV_PORT=18002 \
 python -m engine.serve
 ```
 
-只需开发模型接口时，可改用 `dev_model_only.cmd`（Windows）或 `bash dev_model_only.sh`（Linux）。脚本默认监听 `18002`，**不提供 Web 兼容/流式入口**，不要与共享服务重复占用端口。
+**只要开发诊断接口**时，直接起开发入口即可，不必启动共享进程：
+
+```bash
+uvicorn engine.dev.app:app --host 127.0.0.1 --port 18002
+```
+
+也可改用 `dev_model_only.cmd`（Windows）或 `bash dev_model_only.sh`（Linux），脚本默认监听 `18002`，**不提供 Web 兼容/流式入口**，不要与共享服务重复占用端口。开发入口没有 `/update-signatures`，也没有任何签名预检。
 
 另开终端检查就绪状态：
 
@@ -83,7 +89,7 @@ curl http://127.0.0.1:18001/readyz
 curl http://127.0.0.1:18002/readyz
 ```
 
-以 HTTP 200 且 `ready=true` 为准；`/health` 用于查看配置和服务状态，不能代替就绪探针。
+以 HTTP 200 且 `ready=true` 为准；`/health` 返回 `status`、`started_at`、`model_path`、`model_md5` 和实际 `model_count`，不能代替就绪探针。MalGraph 可用时，`/health` 和 `/model-info` 的顶层会包含 `malgraph: true`；不可用时省略该字段。运行配置和签名状态见 `/admin/config`。
 
 ### 2.3 启动 Web 前后端（可选）
 
@@ -115,22 +121,24 @@ npm run dev
 
 ### 3.1 标准全引擎镜像
 
-使用项目主 [Dockerfile](../Dockerfile)，基于不含 BinaryNinja 的 `multiscan_basic_v3`，安装 CPU PyTorch、SMDA 及项目运行依赖；不再需要 `license.txt`。基础镜像须提供 Python ≥ 3.10、pip、TLS 证书和兼容系统运行库；缺少 Python 或仍可导入 BinaryNinja 时构建会提前失败。准备 `ensemble.pkl` 及完整 SHA256 / MD5 / fuzzy 签名库，构建脚本解析当前库并暂存到 `.docker_build/signatures/`。
+使用项目主 [Dockerfile](../Dockerfile)，基于不含 BinaryNinja 的 `multiscan_basic_v3`，安装 CPU PyTorch、SMDA 及项目运行依赖；不再需要 `license.txt`。基础镜像须提供 Python ≥ 3.10、pip、TLS 证书和兼容系统运行库；缺少 Python 或仍可导入 BinaryNinja 时构建会提前失败。准备 `ensemble.pkl` 及当前 SHA-256 / fuzzy 签名库（本方案的种子须包含 `MD5_DISABLED`），构建脚本解析当前库并暂存到 `.docker_build/signatures/`。
 
 ```bash
 cd CoDefenderC3
 bash docker/build.sh codefender-c3:prod --progress=plain
+# 首次部署先执行 3.4 的签名卷初始化命令。
 
 docker run -d --name codefender-c3-prod --restart unless-stopped \
   -p 127.0.0.1:8001:8000 -p 127.0.0.1:18001:18001 \
   -e CODEFENDER_PRODUCTION_HOST=0.0.0.0 \
   -e CODEFENDER_ENABLE_DEV_API=0 \
+  -v codefender-c3-prod-signatures:/var/lib/codefender/signatures \
   codefender-c3:prod
 ```
 
 镜像复用 `start_codefender.smda.sh` 和 `codefender.smda.cpu-serve.ini`，Supervisor 固定生产档位、SMDA、CPU、哈希/模糊预检开启及运行时覆盖禁用；容器不能通过 `docker run -e CODEFENDER_DISASM_BACKEND=bn` 切回 BN。本地通用启动脚本的可选 BN 分支不受影响。三族签名布局在构建期检查，真实数据库和模型仍需启动验收。
 
-代码、模型和签名库已打进镜像，无需挂载；不要随意挂卷覆盖 `/app/signatures`。容器内 Web `8000`、生产 `18001` 默认监听 `0.0.0.0`，开发入口默认关闭；上例宿主端口仅本机可访问。CPU 默认扫描容量 1、分析/请求/硬预算 600/900/960 秒，可用 `docker run -e` 调整。基础镜像名称可用 `--build-arg BASE_IMAGE=仓库/镜像:标签` 覆盖，但必须是无 BN 的兼容基础镜像。
+代码、模型和兼容签名库打进镜像；生产入口另挂 3.4 中的持久卷。不要挂卷覆盖 `/app/signatures`。容器内 Web `8000`、生产 `18001` 默认监听 `0.0.0.0`，开发入口默认关闭；上例宿主端口仅本机可访问。CPU 默认扫描容量 1、分析/请求/硬预算 600/900/960 秒，可用 `docker run -e` 调整。基础镜像名称可用 `--build-arg BASE_IMAGE=仓库/镜像:标签` 覆盖，但必须是无 BN 的兼容基础镜像。
 
 ### 3.2 SMDA 纯模型镜像（评估/对照）
 
@@ -149,45 +157,60 @@ docker run -d --name codefender-c3-smda --restart unless-stopped \
 
 ### 3.3 CPU SMDA 完整签名库镜像
 
-使用 [Dockerfile.smda.cpu-serve](../Dockerfile.smda.cpu-serve)，不依赖 BinaryNinja、许可证或 CUDA；内嵌模型与 SHA256 / MD5 / fuzzy 签名库。CPU 纯模型 `Dockerfile.smda` 保持不变。
+使用 [Dockerfile.smda.cpu-serve](../Dockerfile.smda.cpu-serve)，直接启动 `engine.app:app`，仅提供生产端口 `18001`。构建、签名卷初始化、全接口验收、导出与离线导入见 [P10 纯 CPU 生产交付说明](DOCKER_P10.md#2-纯-cpu-生产镜像engineappapp)。
 
-从 `CoDefenderC3/` 执行一键构建（需 Docker、Bash 和可用 Python）：
+该镜像内嵌发布模型、融合策略和**已初始化的整套签名运行卷**，启动直接读 `/app/signatures`，无需 seed。黑白名单种子及原始 CSV 仅在需要离线首建签名卷时留在构建侧。日更要跨容器保留，请按交付说明挂载新的 Docker 命名卷。CPU 纯模型 `Dockerfile.smda` 仍是另一个评估配置。两个镜像不可混用；旧 Web 客户端仍应连接单独的 Web 兼容入口。
+
+### 3.4 初始化生产签名卷（不内嵌运行卷的部署）
+
+生产入口（`engine/app.py`）和 Web 兼容入口（`engine/web_compat.py`）**共用这一个卷**：先做精确 SHA-256 黑名单和适用的模糊黑名单检查；均未命中且无查询错误时，合法 PE 的本地 SHA-256 命中白名单才返回 Benign，不调用特征提取或模型。文件无效、白名单缺失/损坏、黑名单检查异常都不能借白名单放行。目录中文件超过原有的 64 MiB 模糊读取上限时也不会走白名单短路。
+
+开发入口（`engine/dev/app.py`）**不读取任何签名库**：纯模型诊断契约，也不提供 `/update-signatures`。
+
+`CODEFENDER_HASH_DB_DIR` 现在只是**初始化种子目录**（首建卷时读一次），运行期不再读取；旧的 nkrepo 三族哈希库（SHA256/MD5/fuzzy）及其装载、预检、热切换代码已整体退役。
+
+下列示例仅适用于未嵌入运行卷、仍暂存种子的标准镜像。CPU SMDA 生产镜像不要执行此步骤。以标准生产镜像为例，**构建之后、首次启动之前**执行（先把 HOST_SEED_DIR 设为主机上含下列两份文件的绝对目录）：
 
 ```bash
-bash docker/build_smda_cpu.sh codefender-c3:smda-cpu --progress=plain
-
-docker run -d --name codefender-c3-smda-cpu --restart unless-stopped \
-  -p 127.0.0.1:8001:8000 -p 127.0.0.1:18001:18001 \
-  codefender-c3:smda-cpu
+docker volume create codefender-c3-prod-signatures
+docker run --rm --entrypoint python3 \
+  -v codefender-c3-prod-signatures:/var/lib/codefender/signatures \
+  -v "$HOST_SEED_DIR:/seed:ro" codefender-c3:prod \
+  -m engine.signature_seed --volume /var/lib/codefender/signatures \
+  --blacklist /app/signatures \
+  --allowlist /seed/sha256_allowlist.sqlite3 \
+  --ownership-csv /seed/malicious_search_20261201_145543.csv
 ```
 
-脚本先只读检查当前签名源的三类布局，再暂存到 `.docker_build/signatures/`、检查 COPY 上下文并构建；不会更新源签名库。SHA256 / MD5 / fuzzy 缺目录、缺元数据或没有非空数据分片时拒绝构建。布局通过不等于数据库 schema、实际命中或签名质量通过。
+- 白名单种子是种子目录中的 signature-seeds/allowlist/sha256_allowlist.sqlite3。黑名单种子是镜像构建时暂存的当前 `MD5_DISABLED` 版本；如直接在宿主机执行初始化命令，--blacklist 应指向 CURRENT 文件所指向的实际发布目录，不能传 CURRENT 文件或含 releases 的上级目录。
+- --ownership-csv 必须是构建这版黑名单用的**完整原始 CSV**。现有模糊表只保存每个指纹的一条代表记录，不能凭该表推断共享所有者。初始化离线重建并校验映射，在全部校验通过后才写入启用指针。请现场预留初始化临时数据库、当前/上一版本及一套暂存版本所需磁盘空间；首版 400 万级数据初始化耗时应以部署机实测为准。
+- 持久卷与 /app/signatures 隔离；启动时缺失、未初始化或布局损坏会报错（`CODEFENDER_REQUIRE_HASH_DB=1`），不会无声重置为镜像种子。把它设为 0 时降级为**无签名预检的纯模型**并打 ERROR 日志——旧库已退役，降级不再有“回退旧库”这一档。容器重启/重建时继续挂同一个卷，保留已发布的日更。初始化命令拒绝非空卷；失败后先查原因，不要清空已上线的卷。每卷只允许一个生产进程写入；多个实例请独立部署并向各自投递，勿共享同一写卷。
+- 日更接口不检查应用层 Token：任何能访问上传路由的客户端都可以更改黑白名单。生产须通过网络访问控制或带鉴权的反向代理限制上传及查询路径，不对公网暴露管理接口。卷保留已启用和上一组版本；需要回退时先停写者并备份整卷，按运维流程恢复一致卷快照，不单独覆盖任一 SQLite 库。不要将生产卷挂到 Web 的 /app/signatures。
 
-- Supervisor 固定 `prod`、SMDA、两个模型设备为 `cpu`、哈希/模糊预检开启、强制哈希库及运行时文件禁用；这些关键项不会被同名 `docker run -e` 改成纯模型/GPU模式。
-- 默认扫描容量为 1，预算为分析 600 / 请求 900 / 硬超时 960 秒。容量及预算可用 `docker run -e` 调整；应保持请求预算大于分析、硬预算大于请求，并先测资源。
-- 容器内 Web `8000`、生产 `18001` 监听 `0.0.0.0`，便于上述端口映射；开发入口默认关闭。Docker HEALTHCHECK 查询生产 `/readyz`，启动期仍须真实权重和数据库就绪。
-- 源码、模型和暂存库通过 COPY 打入镜像；不要挂卷覆盖 `/app/signatures`。API 更新产生的容器增量不自动进入原镜像，重建前须备份。
-
-### 3.4 检查与更新
+### 3.5 检查与更新
 
 ```bash
 curl http://127.0.0.1:18001/readyz
 curl http://127.0.0.1:18001/health
+curl http://127.0.0.1:18001/admin/config
 docker logs --tail 100 codefender-c3-prod
 docker exec codefender-c3-prod tail -n 100 /var/log/supervisor/codefender_err.log
 ```
 
-标准镜像检查 `env=prod`、`engine_mode=hash_db+model`、`require_hash_db=true`。代码、模型或镜像内签名库更新后需**重建镜像并重建容器**，仅 `docker restart` 不会载入新镜像内容。
+标准镜像通过 `/admin/config` 检查 `env_profile=prod`、`engine_mode=hash_db+model`、`require_hash_db=true`。代码、模型或镜像内签名快照更新后需**重建镜像并重建容器**，仅 `docker restart` 不会载入新镜像内容。已有的持久签名卷不会被重建的镜像覆盖。
 
 生产默认不开开发接口。对外部署请通过鉴权反向代理暴露所需业务路由，不要公开 `/admin/config`、`/reload-model`、`/update-signatures` 或完整诊断入口。
 
 ## 4. 接口返回数据差异
 
-以下对照主要适用于 `/predict-single` 和 `/predict-directory`；管理、探针及 `/model-info` 沿用共享契约，不因生产入口而自动裁剪。
+以下对照主要适用于 `/predict-single` 和 `/predict-directory`；除本文单独说明的生产签名日更路由外，管理、探针及 `/model-info` 沿用共享契约。
+
+下表按**入口**划分：`engine/app.py` = 生产精简，`engine/dev/app.py` = 开发诊断，`engine/web_compat.py` = Web 兼容。
 
 | 数据/能力 | 生产精简（18001） | 开发诊断（18002） | Web 兼容（本例 8001） |
 |---|---|---|---|
-| `MD5`、`SHA256`、`IsMalicious`、`Packed` | 保留 | 保留 | 保留 |
+| `SHA256`、`IsMalicious`、`Packed` | 保留 | 保留 | 保留 |
+| `MD5` | 仅 /predict-single 保留；/predict-directory 的 Results 不返回 | 保留 | 保留 |
 | `ScanResult.VirusName` | 统一业务命名 | 与生产一致 | 沿用原 Web 契约，不保证包含 |
 | `CRC32`、`FileName`、`FileSize`、`Score`、`Status`、`StatusLabel` | 移除 | 保留 | 保留 |
 | `ScanResult.PerModelScores` | 移除 | 保留成功参与集成的模型分数 | 保留 |
@@ -230,7 +253,7 @@ docker exec codefender-c3-prod tail -n 100 /var/log/supervisor/codefender_err.lo
 }
 ```
 
-目录返回为 `{ "Summary": {...}, "Results": [...] }`。Summary 仅有 `TotalFiles`、`ScannedFiles`、`MaliciousCount`、`BenignCount`、`ErrorCount`；成功条目在上述结构上增加 `FilePath`，失败条目用 `Error` 代替 `ScanResult`，不能把失败条目的 `IsMalicious=false` 当成良性。
+目录返回为 `{ "Summary": {...}, "Results": [...] }`。Summary 仅有 `TotalFiles`、`ScannedFiles`、`MaliciousCount`、`BenignCount`、`ErrorCount`；成功条目为 `SHA256`、`FilePath`、`IsMalicious`、`ScanResult`（不含 `MD5`），失败条目用 `Error` 代替 `ScanResult`，不能把失败条目的 `IsMalicious=false` 当成良性。
 
 ### 4.2 开发单文件返回（节选）
 
@@ -260,11 +283,35 @@ docker exec codefender-c3-prod tail -n 100 /var/log/supervisor/codefender_err.lo
 |---|---|---|
 | GET | `/livez`、`/readyz` | 存活/就绪探针 |
 | GET | `/health`、`/metrics`、`/model-info` | 状态、运行指标、模型信息 |
-| POST | `/predict-single` | multipart 上传 `file`；`include_de` 为查询参数 |
-| POST | `/predict-directory` | 查询参数 `directory` 必填，`recursive=true`、`include_de=false` 默认 |
+| POST | `/predict-single` | multipart 上传 `file`；查询参数 `include_de` 默认 `true`（可通过 `CODEFENDER_INCLUDE_DE` 覆盖） |
+| POST | `/predict-directory` | 查询参数 `directory` 必填，`recursive` 默认 `true`。生产、开发、Web 兼容三个入口的 `include_de` 均默认 `true`，与单文件接口使用同一个 `CODEFENDER_INCLUDE_DE` 配置 |
 | POST | `/predict-stream` | 仅 Web 入口，multipart 上传，NDJSON 进度及结果 |
 | GET / POST | `/admin/config` | 查询/调整共享运行配置 |
-| POST | `/reload-model`、`/update-signatures` | 重载模型/更新签名库，限内部运维 |
+| POST | `/reload-model` | 重载模型，限内部运维 |
+| POST | `/update-signatures` | 生产（18001）与 Web 兼容（8000）共用：免应用层鉴权，接收 ZIP 并异步受理；开发入口不提供 |
+| GET | `/update-signatures/jobs/{job_id}` | 生产与 Web 兼容，免应用层鉴权查询任务状态 |
+
+### 生产签名日更
+
+适用入口：生产（18001）与 Web 兼容（8000）共用同一个签名卷与同一套接口；开发（18002）没有该接口。上传与任务查询均不要求应用层 Token。须在服务外部限制这两个路由的访问。
+
+POST /update-signatures 仅接收一个 multipart 文件字段 file，扩展名 .zip；不再接收旧接口的 dir_path、week_id 等参数。包内不需要清单文件，操作完全由 CSV 所在目录决定。ZIP 直接包含下面四个操作目录之一或其子集：目录可省略，也可以保留为空目录；有内容的目录可包含多个自定义名称的扁平 CSV。包内不接受其他路径的文件。如果整个包没有 CSV，照常返回 `202`，任务最终为 `no_changes`，不会发布新版本或改动黑白名单。
+
+| ZIP 目录 | 作用 |
+|---|---|
+| blacklist/add/ | 必填 sha256，可带 length、name、ssdeep、tlsh、imphash、authentihash、rich_header_hash；放入这个目录即视为明确加入黑名单，不要求旧威胁标注列。 |
+| blacklist/delete/ | 只需 sha256；静默删除精确记录及其已有模糊签名关联，即使精确记录已不存在也会删除关联。 |
+| allowlist/add/ | 只需 sha256；增加精确 SHA-256，不分桶。 |
+| allowlist/delete/ | 只需 sha256；静默删除。 |
+
+CSV 用 UTF-8（可带 BOM），有表头；SHA-256 须为 64 位十六进制。可分别用不同 ZIP 投递新增/删除，也可同包投递。同一批同一名单内删除优先，匹配的新增整行不处理；跨黑白库操作彼此独立，预测仍以黑库优先。共享模糊键直到最后一个 SHA-256 所有者被删除才移除；代表被删时按剩余 SHA-256 排序选择替代者，并同步其大小和名称。生产 HDB/MD5 导入未启用，响应 MD5 文件标识不受影响。
+
+默认限额为 ZIP 128 MiB、展开总量 512 MiB、单个 CSV 256 MiB、最多 64 个 CSV 和 100 万行；不接受嵌套路径、重名、加密或分卷压缩包。反代请求体限额需为 multipart 预留开销（例如 129 MiB）。上传持久化后返回 HTTP 202 和 job_id；轮询状态到 published 或 no_changes 即完成，failed 则保留上一有效版本。相同 ZIP 字节在任务未完成前重复提交会返回同一任务，不会重复执行；任务完成后再次提交同一包按数据幂等处理，通常为 no_changes。任务仅返回汇总计数和版本，不逐条报告未命中删除或黑白重合。
+
+```bash
+curl -f -F "file=@daily.zip" http://127.0.0.1:18001/update-signatures
+curl -f http://127.0.0.1:18001/update-signatures/jobs/替换为job_id
+```
 
 ```bash
 # 完整特征检测；Windows PowerShell 建议使用 curl.exe

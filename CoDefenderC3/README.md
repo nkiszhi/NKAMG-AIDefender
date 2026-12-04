@@ -1,6 +1,6 @@
 # CoDefenderC3
 
-PE 文件检测、特征提取及训练组件。当前部署 `ensemble.pkl` 为 33 模型 / 15 视图；源码还保留 `V11_ensemble` 候选组，配置目录数量不等于当前部署模型数量。以已加载模型的 `/model-info` 为准。
+PE 文件检测、特征提取及训练组件。当前部署 `ensemble.pkl` 为 33 模型 / 15 视图；源码还保留 `V11_ensemble` 候选组，配置目录数量不等于当前部署模型数量。`/readyz`、`/health` 和 `/model-info` 均报告实际加载的集成模型数量。
 
 ## 使用入口
 
@@ -17,6 +17,63 @@ PE 文件检测、特征提取及训练组件。当前部署 `ensemble.pkl` 为 
 - [权重与代码版本对照](docs/P10_WEIGHTS.md)：原始 bundle / runtime bundle 的 revision 与对应 tag / main。
 
 ## 最小启动
+
+### Windows / Linux：只启动生产 API
+
+准备好 [Python 依赖](docs/README.md#21-安装依赖)、配套的 `published_model/` 发布文件和已初始化的签名运行卷后，在仓库根目录运行：
+
+Windows（PowerShell）：
+
+```powershell
+.\CoDefenderC3\start_local.cmd
+```
+
+Linux（Bash）：
+
+```bash
+bash CoDefenderC3/start_local.sh
+```
+
+Linux 脚本优先使用项目的 `.venv/bin/python`；没有项目虚拟环境时，优先使用当前环境的 `python3`。也可在任意目录用脚本的绝对路径启动。
+
+脚本以单进程启动 `engine.app:app`，默认监听 Linux `127.0.0.1:8000` / Windows `127.0.0.1:18001`，默认使用 SMDA，普通模型和 MalGraph 都强制用 CPU。启动后通过 `/readyz` 确认 `ready=true`。`/health` 返回 `status`、`started_at`、`model_path`、`model_md5` 和 `model_count`；MalGraph 可用时，`/health` 和 `/model-info` 还会返回顶层 `malgraph: true`。通过 `/admin/config` 确认 `engine_mode=hash_db+model`、`hash_db.allowlist_enabled=true` 和 `disasm_backend=smda`，独立 MalGraph 已加载时 `malgraph_device=cpu`。按 Ctrl+C 停止服务。
+
+Python 优先使用项目的 `.venv`，其次使用当前环境的 `python`，也可通过 `CODEFENDER_PYEXE` 显式指定。模型默认是 `published_model/trained_models_runtime.pkl`；端口和模型路径可分别用 `CODEFENDER_PORT`、`CODEFENDER_MODEL_PATH` 覆盖。
+
+生产入口默认读取项目根目录的 `signatures/`（直接启动 `engine.app:app` 也适用），必须包含 `catalog.sqlite3`、`versions/` 和 `jobs/`。黑白名单种子另放在 `signature-seeds/`，不作为运行卷使用。若运行卷尚未就绪，请把已初始化的整卷放到 `signatures/`，或用 `CODEFENDER_PRODUCTION_SIGNATURE_DIR` 指向其他现成运行卷。首次初始化方法见 [签名卷准备](docs/DOCKER_P10.md#构建侧准备完整签名卷)。运行卷缺失、活动 SHA-256/模糊黑名单或白名单不可用都会拒绝启动，不会降级为纯模型。
+
+仅用于本机验证可信产物：当未显式设置时，脚本默认将 `CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT` 和 `CODEFENDER_ALLOW_RUNTIME_MISMATCH` 设为 `1`，可预先设为 `0` 保留相应门禁。正式部署请使用已通过验收的模型；若提示 `model-input implementation revision mismatch`，仍需使用与当前源码匹配的模型。
+
+### 更新签名库
+
+生产与 Web 兼容入口的签名上传和任务查询不需要 Token；开发入口仍不提供这两个接口。按正常流程启动服务后，可在 Swagger UI 选择 ZIP，或从本机运行下列命令（示例为 Linux 本地默认端口）。上传仍要求已初始化的签名卷和符合[签名 ZIP 格式](docs/README.md#生产签名日更)的包。
+
+```bash
+curl -sS -F 'file=@daily.zip' http://127.0.0.1:8000/update-signatures
+curl -sS http://127.0.0.1:8000/update-signatures/jobs/替换为job_id
+```
+
+HTTP 202 只表示任务已受理；查询返回的 `job_id`，直到 `published`（已发布）或 `no_changes`（无变更）。**能访问上传路由的客户端就能修改黑白名单。** 生产部署不要把这两个路由暴露到公网，请在反向代理或网络层限制访问。
+
+### Linux：逐项测试本地生产 API
+
+在另一终端等待服务启动后，从仓库根目录运行：
+
+```bash
+bash CoDefenderC3/test_api_local.sh
+```
+
+脚本默认连接 `http://127.0.0.1:8000`（Linux 本地启动端口）；其他端口用 `--url` 或 `BASE_URL` 指定。目录检测默认分别递归扫描 `/mnt/hgfs/VM_Share/models/testsamples/malicious` 和 `/mnt/hgfs/VM_Share/models/testsamples/benign`，并分别打印结果。可重复指定 `--directory` 来替换默认目录列表。单文件检测按目录顺序选择一个可读 PE，也可用 `--sample` 显式指定。脚本逐项输出 `PASS` / `FAIL`，失败时返回非零状态；默认只测试管理写接口的拒绝路径，不修改服务状态。
+
+要测试实际签名日更，仅在使用**已初始化的隔离签名卷**的实例上运行：
+
+```bash
+bash CoDefenderC3/test_api_local.sh --update-signatures
+```
+
+脚本默认上传 `/mnt/hgfs/VM_Share/models/vtcsv.zip`，可用 `--signature-zip` 覆盖。HTTP 202 只表示已接收，脚本会继续查询任务，直至 `published` 或 `no_changes` 才判通过。ZIP 必须按已有签名协议将 CSV 放入 `blacklist/add/`、`blacklist/delete/`、`allowlist/add/` 或 `allowlist/delete/`。
+
+### 共享服务（含 Web 兼容和开发接口）
 
 先按[依赖安装说明](docs/README.md#21-安装依赖)准备 Python 环境和 `ensemble.pkl`。从本目录执行：
 

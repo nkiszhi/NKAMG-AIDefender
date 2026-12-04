@@ -55,7 +55,7 @@ curl http://127.0.0.1:18002/readyz
 curl http://127.0.0.1:18002/model-info
 ```
 
-`/readyz` 要求 HTTP 200 / `ready=true`。`/health` 用于确认 `env`、`pid`、`model_path`、`disasm_backend`、`engine_mode` 和库状态；生产配置档位与生产响应协议不可混同。
+`/readyz` 要求 HTTP 200 / `ready=true`。`/health` 确认状态、启动时间、模型路径和模型 MD5；`/admin/config` 确认 `env_profile`、`pid`、`disasm_backend`、`engine_mode` 和库状态。生产配置档位与生产响应协议不可混同。
 
 ### 3.2 单文件、目录和流式
 

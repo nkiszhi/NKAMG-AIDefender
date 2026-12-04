@@ -54,7 +54,7 @@ Docker 的构建上下文**无法穿透指向上下文外部的绝对路径符�
     python docker/stage_signatures.py                 # 暂存到 .docker_build/signatures/
     python docker/stage_signatures.py --check         # 只体检、不落盘（秒级）
     python docker/stage_signatures.py --out DIR       # 自定义暂存目录
-    python docker/stage_signatures.py --sig-root DIR  # 指定签名库根（默认 <repo>/signatures）
+    python docker/stage_signatures.py --sig-root DIR  # 指定种子根目录
     python docker/stage_signatures.py --json          # 额外输出机器可读的清单
 
 退出码
@@ -80,10 +80,9 @@ from typing import Dict, List, Tuple
 
 # ── 三族签名库 ────────────────────────────────────────────────────────────
 # 与 engine/app.py 的建立顺序一致：sha256 → md5 → fuzzy。
-# sha256/md5 是必需族（缺任一，CODEFENDER_REQUIRE_HASH_DB=1 下拒绝启动）；
-# fuzzy 打不开时 app 只降级（[hashdb] Fuzzy 库不可用，降级），但生产仍需备齐。
+# MD5_DISABLED 标记存在时，此版本明确不发布 MD5；其余情况维持三族校验。
 FAMILIES: Tuple[str, ...] = ("sha256", "md5", "fuzzy")
-REQUIRED: Tuple[str, ...] = ("sha256", "md5")
+MD5_DISABLED = "MD5_DISABLED"
 
 # 每个 <base>.db.shards/ 的期望文件数：_meta.db + 00.db..ff.db
 EXPECT_SHARDS = 256
@@ -219,7 +218,7 @@ def inspect(src_dir: str) -> Dict[str, dict]:
                             pass
             item[kind] = {"dir": d, "exists": os.path.isdir(d),
                           "files": n_files, "junk": n_junk, "bytes": total}
-        item["required"] = fam in REQUIRED
+        item["required"] = fam != "md5" or not os.path.isfile(os.path.join(src_dir, MD5_DISABLED))
         report[fam] = item
     return report
 
@@ -235,6 +234,9 @@ def print_report(src_dir: str, via: str, ver: str, report: Dict[str, dict]) -> b
     problems: List[str] = []
     for fam in FAMILIES:
         it = report[fam]
+        if not it["required"]:
+            print("  %-8s %s" % (fam, "已明确禁用"))
+            continue
         for kind, cn in (("shards", "分片"), ("bloom", "布隆")):
             info = it[kind]
             label = "%s.db.%s" % (fam, kind)
@@ -253,7 +255,7 @@ def print_report(src_dir: str, via: str, ver: str, report: Dict[str, dict]) -> b
 
             if not empty:
                 continue
-            # 缺 shards = 致命（三族都致命：app 会降级，但生产要求备齐）；
+            # 缺已声明的 shards = 致命；
             # 缺 bloom = 只影响启动期预筛性能，算非致命，但大字提示。
             if kind == "shards":
                 ok = False
@@ -282,8 +284,11 @@ def main(argv: List[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="把当前生效的一整套签名库暂存成干净的 Docker 构建上下文",
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--sig-root", default=os.path.join(REPO_ROOT, "signatures"),
-                    help="签名库根目录（默认 <repo>/signatures）")
+    seed_root = os.path.join(REPO_ROOT, "signature-seeds")
+    if not os.path.isdir(seed_root):
+        seed_root = os.path.join(REPO_ROOT, "signatures")  # compatibility for older checkouts
+    ap.add_argument("--sig-root", default=seed_root,
+                    help="种子根目录（优先 <repo>/signature-seeds，兼容旧目录 <repo>/signatures）")
     ap.add_argument("--out", default=os.path.join(REPO_ROOT, ".docker_build", "signatures"),
                     help="暂存输出目录（默认 <repo>/.docker_build/signatures）")
     ap.add_argument("--check", action="store_true", help="只体检，不落盘")
@@ -332,6 +337,8 @@ def main(argv: List[str] | None = None) -> int:
     say("── 暂存中（硬链接优先，跨卷自动退回复制）────────────────────────")
     for fam in FAMILIES:
         fam_meta: Dict[str, dict] = {}
+        if not report[fam]["required"]:
+            continue
         for kind, suffix in (("shards", ".db.shards"), ("bloom", ".db.bloom")):
             src_d = os.path.join(src_dir, fam + suffix)
             if not os.path.isdir(src_d):
@@ -371,7 +378,7 @@ def main(argv: List[str] | None = None) -> int:
             bytes_total += b
             fam_meta[kind] = {"files": n, "bytes": b, "skipped_junk": junk,
                               "hardlinked": modes["link"], "copied": modes["copy"]}
-        fam_meta["required"] = fam in REQUIRED
+        fam_meta["required"] = report[fam]["required"]
         manifest_fams[fam] = fam_meta
 
     # ── 文件集指纹：只覆盖「文件名 + 大小」，不读内容（~2000 个文件毫秒级）──
@@ -404,6 +411,10 @@ def main(argv: List[str] | None = None) -> int:
         },
     }
     os.makedirs(new_dir, exist_ok=True)
+    marker_path = os.path.join(new_dir, MD5_DISABLED)
+    if not report["md5"]["required"]:
+        with open(marker_path, "x", encoding="utf-8"):
+            pass
     manifest_path = os.path.join(new_dir, "_staging_manifest.json")
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
@@ -411,7 +422,8 @@ def main(argv: List[str] | None = None) -> int:
     # ★ mtime 归一：目录是本轮新建的、清单是本轮新写的，不归一它们，
     #   「库没变」时那 ~1GB 的 COPY 层仍会每轮 cache miss（见上面 docstring）。
     stamp = float(int(stamp_max)) if stamp_max > 0 else float(int(os.path.getmtime(src_dir)))
-    n_dirs = normalize_tree_mtimes(new_dir, stamp, [manifest_path])
+    extras = [manifest_path] if report["md5"]["required"] else [manifest_path, marker_path]
+    n_dirs = normalize_tree_mtimes(new_dir, stamp, extras)
 
     # ── 易变运行记录（刻意留在 COPY 源**之外**）───────────────────────────
     run_record = {

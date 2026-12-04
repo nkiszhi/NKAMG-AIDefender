@@ -18,8 +18,8 @@ REM  CODEFENDER_ENV=prod + HASH_DB_ENABLED=1 + REQUIRE_HASH_DB=1, so a
 REM  container always runs the full engine and refuses to start when the
 REM  signature DB is missing.
 REM
-REM  Verify with:  curl http://127.0.0.1:18002/health
-REM                expect  "env":"dev"  and  "engine_mode":"model_only"
+REM  Verify with:  curl http://127.0.0.1:18002/admin/config
+REM                expect  "env_profile":"dev"  and  "engine_mode":"model_only"
 REM
 REM  NOTE: this file is intentionally ASCII-ONLY. Non-ASCII text in a .cmd
 REM        breaks the CMD parser once the console codepage is switched -

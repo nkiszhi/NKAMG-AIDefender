@@ -6,7 +6,7 @@
 #  · 只影响本进程环境，不写配置文件、零残留 → 不会被带进 Docker 镜像
 #  · 生产容器请用 docker run（prod 档位固化全引擎 + 缺签名库拒绝启动），
 #    不要用本脚本
-#  · 验证：curl -s localhost:18002/health | grep -E '"env"|"engine_mode"'
+#  · 验证：curl -s localhost:18002/admin/config | grep -E '"env_profile"|"engine_mode"'
 #    期望 "env":"dev" 且 "engine_mode":"model_only"
 # ═══════════════════════════════════════════════════════════════════
 set -euo pipefail

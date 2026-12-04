@@ -6,7 +6,8 @@
 #    · **不含 BinaryNinja**（无需商业授权），反汇编/D-E/MalGraph 全部走 SMDA
 #    · **不含签名库**：哈希预检全关（CODEFENDER_HASH_DB_ENABLED=0），
 #      所有样本都真正走模型——测评口径要求如此
-#    · 权重默认用 ensemble.pkl（构建时从 ensemble2.pkl 复制而来）
+#    · 服务默认加载 published_model/trained_models_runtime.pkl（bundle 格式，
+#      不再做 legacy 转换）；根目录 ensemble.pkl 仅作为回退保留
 #
 #  构建：
 #    cd CoDefenderC3 && docker build -f Dockerfile.smda -t codefender-c3:smda .
@@ -85,13 +86,16 @@ _b = torch.tensor([[0., 0., 10., 10.], [0., 0., 9., 9.]]); _s = torch.tensor([0.
 print('   torchvision::nms OK ->', nms(_b, _s, 0.5).tolist())" && \
     python3 -c "import smda; print('   smda', getattr(smda, '__version__', 'ok'))"
 
-# ── 5. 集成模型（~736MB，放代码之前，改代码不重做模型层）────────────────
+# ── 5. legacy 回退权重（仅 legacy 档位使用，不参与 bundle 判决）──────────
 COPY ensemble.pkl ./ensemble.pkl
 
-# ── 5b. p10 训练产物（2026-11-27；非默认模型）────────────────────────
-# trained_models.pkl 是 retrain bundle（含 input_contract / decision_candidate），
-# 供训练/验证/对照使用；服务默认仍加载 /app/ensemble.pkl。
-COPY p10/ ./p10/
+# ── 5b. 发布产物（唯一发布目录：bundle + fusion policy）────────────────
+# published_model/ 存放每次更新后的 retrain-training-artifact-v2 bundle
+# 与配套 fusion_policy.json；服务默认加载该目录，不再做 legacy 格式转换。
+# fusion_policy.json 必须与 trained_models_runtime.pkl 同目录，由
+# models/ensemble.py::_attach_sibling_fusion 在每次 load() 时自动读取；
+# 不要设置 CODEFENDER_FUSION_POLICY，否则会覆盖同目录约定、造成规则错配。
+COPY published_model/ ./published_model/
 
 # ── 6. 应用代码 ───────────────────────────────────────────────────────
 COPY config.py model_registry.py insn_categories.py ./
@@ -117,7 +121,7 @@ ENV OPENBLAS_NUM_THREADS=1 \
     OMP_NUM_THREADS=1 \
     MKL_NUM_THREADS=1 \
     NUMEXPR_NUM_THREADS=1 \
-    CODEFENDER_MODEL_PATH=/app/p10/trained_models_runtime.pkl \
+    CODEFENDER_MODEL_PATH=/app/published_model/trained_models_runtime.pkl \
     CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT=1 \
     CODEFENDER_ALLOW_RUNTIME_MISMATCH=1 \
     CODEFENDER_ENV=prod \

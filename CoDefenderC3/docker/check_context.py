@@ -193,7 +193,8 @@ def main(argv: List[str] | None = None) -> int:
         pass  # 路径按上下文根解释
 
     ctx = os.path.abspath(args.context)
-    ig = Ignore(os.path.join(ctx, ".dockerignore"))
+    dockerfile_ignore = os.path.abspath(args.dockerfile) + ".dockerignore"
+    ig = Ignore(dockerfile_ignore if os.path.isfile(dockerfile_ignore) else os.path.join(ctx, ".dockerignore"))
     instructions = read_instructions(args.dockerfile)
     a = parse_args(instructions, overrides)
 

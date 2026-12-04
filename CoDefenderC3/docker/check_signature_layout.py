@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only layout gate for images embedding SHA256, MD5 and fuzzy shards.
+"""Read-only layout gate for images embedding SHA256, fuzzy and optional MD5 shards.
 
 This checks files, not SQLite schemas, row counts or signature correctness.
 """
@@ -16,7 +16,8 @@ def validate_signature_layout(sig_dir: Path) -> Dict[str, int]:
     root = Path(sig_dir)
     errors = []
     counts = {}
-    for family in FAMILIES:
+    families = ("sha256", "fuzzy") if (root / "MD5_DISABLED").is_file() else FAMILIES
+    for family in families:
         directory = root / (family + ".db.shards")
         meta = directory / "_meta.db"
         if not directory.is_dir():

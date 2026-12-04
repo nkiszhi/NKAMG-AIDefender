@@ -25,10 +25,10 @@ python docker/stage_signatures.py
 bash docker/build.sh codefender-c3:prod --progress=plain
 # 按 README 启动后
 curl http://127.0.0.1:18001/readyz
-curl http://127.0.0.1:18001/health
+curl http://127.0.0.1:18001/admin/config
 ```
 
-查看 `env`、`engine_mode`、`require_hash_db`、`hash_db`，不要硬编码历史条数或仅按环境为 prod 判断库已启用。
+查看 `env_profile`、`engine_mode`、`require_hash_db`、`hash_db`，不要硬编码历史条数或仅按环境为 prod 判断库已启用。
 
 ## 3. 命中与未命中验证
 
@@ -77,7 +77,7 @@ curl -X POST -G "http://127.0.0.1:18001/update-signatures" \
 
 ## 5. 持久化、回滚和验收
 
-- 更新后检查 `/health.hash_db`、发布目录/current 指向及真实命中；单看行数不能证明每条签名可查询。
+- 更新后检查 `GET /admin/config` 的 `hash_db`、发布目录/current 指向及真实命中；单看行数不能证明每条签名可查询。
 - 容器 API 写入位于容器文件系统：同一容器重启不等于镜像变更；删除/重建容器可能丢失这些增量。长期保留须有明确导出/备份与重建流程，不能把运行中增量误认为已进入原镜像。
 - 回滚需让 active 指针恢复到已验证旧版并重新初始化服务；`/reload-model` 不会重置签名库。按实际发布布局/平台处理，避免直接编辑在线分片。
 - staging 与发布额外占磁盘；变更前核对空间、权限、版本保留和备份。计数不回退是有限门禁，不是签名正确性或完整事务安全承诺。

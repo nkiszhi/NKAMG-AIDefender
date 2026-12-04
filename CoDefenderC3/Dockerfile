@@ -1,6 +1,6 @@
 # CPU + SMDA full-engine image based on the plain MultiScan image.
 # Build from CoDefenderC3/: bash docker/build.sh codefender-c3:prod
-# Model and SHA256/MD5/fuzzy signatures are embedded; no runtime mounts required.
+# Model and Web-compat signatures are embedded. Production uses a separate persistent volume.
 # Use the non-BinaryNinja base, NOT multiscan_basic_v3:with_binja.
 ARG BASE_IMAGE=multiscan_basic_v3
 FROM ${BASE_IMAGE}
@@ -73,6 +73,7 @@ ENV OPENBLAS_NUM_THREADS=1 \
     NUMEXPR_NUM_THREADS=1 \
     CODEFENDER_MODEL_PATH=/app/ensemble.pkl \
     CODEFENDER_HASH_DB_DIR=/app/signatures \
+    CODEFENDER_PRODUCTION_SIGNATURE_DIR=/var/lib/codefender/signatures \
     CODEFENDER_ENV=prod \
     CODEFENDER_RUNTIME_CFG_DISABLE=1 \
     CODEFENDER_DISASM_BACKEND=smda \

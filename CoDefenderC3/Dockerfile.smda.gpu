@@ -109,8 +109,10 @@ print('   torchvision::nms OK ->', nms(_b, _s, 0.5).tolist())" && \
 # ── 模型权重（736MB）与应用代码 ─────────────────────────────────────────
 COPY ensemble.pkl ./ensemble.pkl
 
-# p10 训练产物（runtime bundle + fusion policy）
-COPY p10/ ./p10/
+# 发布产物（唯一发布目录：runtime bundle + fusion policy）
+# fusion_policy.json 必须与 bundle 同目录，由 _attach_sibling_fusion 自动读取；
+# 不要设置 CODEFENDER_FUSION_POLICY（会覆盖同目录约定）。
+COPY published_model/ ./published_model/
 COPY config.py model_registry.py insn_categories.py ./
 COPY engine/             ./engine/
 COPY core/               ./core/
@@ -133,9 +135,10 @@ ENV OPENBLAS_NUM_THREADS=1 \
     OMP_NUM_THREADS=1 \
     MKL_NUM_THREADS=1 \
     NUMEXPR_NUM_THREADS=1 \
-    CODEFENDER_MODEL_PATH=/app/p10/trained_models_runtime.pkl \
+    CODEFENDER_MODEL_PATH=/app/published_model/trained_models_runtime.pkl \
     CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT=1 \
     CODEFENDER_HASH_DB_DIR=/app/signatures \
+    CODEFENDER_PRODUCTION_SIGNATURE_DIR=/var/lib/codefender/signatures \
     CODEFENDER_ENV=prod \
     CODEFENDER_RUNTIME_CFG_DISABLE=1 \
     CODEFENDER_DISASM_BACKEND=smda \
@@ -174,7 +177,9 @@ RUN set -eux; \
         mv -f /app/signatures/_staging_manifest.json /app/SIGNATURES_SOURCE.json; \
     fi; \
     ls -l /app/signatures | head -20; \
-    for f in sha256.db.shards md5.db.shards fuzzy.db.shards; do \
+    families="sha256.db.shards fuzzy.db.shards"; \
+    if [ ! -f /app/signatures/MD5_DISABLED ]; then families="$families md5.db.shards"; fi; \
+    for f in $families; do \
         if [ ! -e "/app/signatures/$f" ]; then \
             echo "ERROR: 签名库缺少 $f —— 先运行 python docker/stage_signatures.py 再构建" >&2; \
             exit 1; \

@@ -80,9 +80,9 @@ check(A._sha256_db is None and A._md5_db is None and A._fuzzy_db is None,
 check(A._hash_precheck(probe_bytes, "dummy.exe", len(probe_bytes)) is None,
       "_hash_precheck 短路 → 样本全部走模型")
 check(A.metrics()["hash_db_enabled"] is False, "/metrics hash_db_enabled == False")
-check(A.health()["hash_db"]["enabled"] is False, "/health hash_db.enabled == False")
-check(isinstance(A.health()["pid"], int), "/health 暴露 pid=%s（判断是否打到旧进程）"
-      % A.health()["pid"])
+st = A.admin_config_get()
+check(st["hash_db"]["enabled"] is False, "/admin/config hash_db.enabled == False")
+check(isinstance(st["pid"], int), "/admin/config 暴露 pid=%s（判断是否打到旧进程）" % st["pid"])
 
 # 2.2 重新开启（走 _init_hash_dbs 的降级逻辑重建）
 r2 = A.admin_config_set({"hash_db_enabled": True, "fuzzy_db_enabled": True})

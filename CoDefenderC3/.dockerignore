@@ -73,12 +73,14 @@ results/**
 *_v8.tar.gz
 
 # ── 签名库 ──────────────────────────────────────────────────────────
-#  镜像里的副本来自 .docker_build/signatures/（由 docker/stage_signatures.py
+#  需要种子的其他镜像从 .docker_build/signatures/ 取数据（由 docker/stage_signatures.py
 #  生成），绝不直接拷宿主的 signatures/：那个目录里同时躺着扁平的旧副本、
 #  releases/<v> 新副本、以及 current 符号链接（内容是绝对宿主路径，
 #  跨构建上下文无法解析）→ 直接 COPY 会体积翻倍，且可能拷到旧的那一份。
 signatures
 signatures/**
+signature-seeds
+signature-seeds/**
 #  暂存器的历史归档（硬链接，几乎不占空间，但没必要进上下文）
 .docker_build/signatures.old-*
 .docker_build/signatures.new-*
@@ -100,6 +102,8 @@ signatures/**
 *.temp
 
 # ── 本机开发专属：绝不进镜像 ─────────────────────────────────────────
+.local
+.local/**
 #  runtime_config.json 是「免重启改配置」的覆盖文件（可能含纯模型调试开关）。
 #  容器档位本就忽略它（CODEFENDER_ENV=prod + 容器检测），这里再挡一层构建期，
 #  确保即使将来换用 `COPY . .` 也不会被带进镜像。
@@ -136,6 +140,13 @@ scaner/build_md5_db.py
 # ── Docker 自身 ─────────────────────────────────────────────────────
 Dockerfile
 .dockerignore
+
+# ── 发布目录必须进构建上下文 ─────────────────────────────────────────
+#  Dockerfile.smda / .smda.gpu 使用 `COPY published_model/ ./published_model/`。
+#  上面的 `ensemble-*.pkl` 等通配不要扩展成会挡住本目录的规则；末尾显式
+#  放行，保证即使将来加入 `*.pkl` 排除规则也不会漏掉发布产物。
+!published_model/
+!published_model/**
 
 # ── 系统垃圾 ────────────────────────────────────────────────────────
 .DS_Store

@@ -8,12 +8,12 @@
 
 ```bash
 curl http://127.0.0.1:18001/readyz
-curl http://127.0.0.1:18001/health
+curl http://127.0.0.1:18001/admin/config
 BASE_URL=http://127.0.0.1:18001 TIMEOUT=180 bash docker/test_api.sh --expect-prod
 ```
 
 - `ready=true` 表示模型服务就绪；再看 `engine_mode=hash_db+model`、`require_hash_db=true` 和库状态。
-- `env=prod` 本身不能证明签名库启用，SMDA 纯模型镜像也是 prod。
+- `env_profile=prod` 本身不能证明签名库启用，SMDA 纯模型镜像也是 prod。
 - 不固定历史库条数；真实命中需隔离样本/测试库验证，不能只看冒烟 PASS。
 - 开发命中诊断可含 Source/HashMatch，生产响应不返回这些字段，见 [字段差异](README.md#4-接口返回数据差异)。
 

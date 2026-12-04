@@ -1,6 +1,8 @@
 """HTTP/policy/shape regressions with explicit synthetic models, not real weights."""
 import asyncio
 from collections import OrderedDict
+from datetime import datetime
+from hashlib import md5
 import io
 import json
 import os
@@ -86,8 +88,6 @@ class Contracts(unittest.IsolatedAsyncioTestCase):
         self.patches = [patch.object(core, "_load_ensemble", return_value=self.ens),
                         patch.object(core, "_get_extractor", return_value=Extractor()),
                         patch.object(core, "_get_sdd_engine", side_effect=RuntimeError("no synthetic baseline")),
-                        patch.object(core, "_hash_precheck", return_value=None),
-                        patch.object(core, "_hash_precheck_file", return_value=None),
                         patch.object(core, "_SCAN_RUNTIME", ScanRuntime(timeout=5, hard_timeout=6, hard_exit=lambda: None))]
         for item in self.patches:
             item.start()
@@ -96,6 +96,27 @@ class Contracts(unittest.IsolatedAsyncioTestCase):
         for item in reversed(self.patches):
             item.stop()
         self.temp.cleanup()
+
+    def store_hit(self, hit):
+        """Patch the shared production store so every listener sees a hash hit."""
+        from contextlib import contextmanager
+        from engine import signature_runtime
+
+        store = signature_runtime.get_store(core)
+
+        @contextmanager
+        def fake_lookup(_core):
+            class _Lookup:
+                def upload(self, content, filename):
+                    return hit
+
+                def file(self, path):
+                    return hit
+
+            yield _Lookup()
+
+        return [patch.object(store, "enabled", True),
+                patch.object(store, "lookup", lambda _core: fake_lookup(_core))]
 
     async def request(self, app, route, **kwargs):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test") as client:
@@ -107,6 +128,112 @@ class Contracts(unittest.IsolatedAsyncioTestCase):
     async def directory(self, app, **params):
         return await self.request(app, "/predict-directory", params={"directory": str(self.path.parent), **params})
 
+    async def test_health_reports_actual_model_count_on_all_entries(self):
+        expected = {
+            "status": "ok",
+            "started_at": datetime.fromtimestamp(core._START_TIME).strftime("%Y-%m-%d %H:%M:%S"),
+            "model_path": str(self.path),
+            "model_md5": md5(self.path.read_bytes()).hexdigest(),
+            "model_count": 32,
+        }
+        for app in (core.app, development.app, core.web_app):
+            schema = app.openapi()["components"]["schemas"]["HealthResponse"]
+            self.assertEqual(set(schema["required"]), set(expected))
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                with (
+                    patch.object(core, "MODEL_PATH", str(self.path)),
+                    patch.object(core, "_load_ensemble", return_value=SimpleNamespace(K=32)),
+                    patch.object(core, "_MALGRAPH_RUNTIME", None),
+                ):
+                    response = await client.get("/health")
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json(), expected)
+                    with patch.object(core, "_load_ensemble", side_effect=RuntimeError("internal error")):
+                        response = await client.get("/health")
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response.json(), {**expected, "status": "error", "model_md5": "", "model_count": 0})
+                    with patch.object(core, "_file_md5", side_effect=OSError("read failed")):
+                        response = await client.get("/health")
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response.json(), {**expected, "model_md5": "read_error"})
+
+    async def test_model_info_is_minimal_and_does_not_change_readiness(self):
+        stat = self.path.stat()
+        expected = {
+            "file": {
+                "path": str(self.path),
+                "size_bytes": stat.st_size,
+                "size_mb": round(stat.st_size / (1024 * 1024), 2),
+                "last_modified": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
+                "md5": md5(self.path.read_bytes()).hexdigest(),
+            },
+            "status": "loaded",
+            "ensemble": {"model_count": 32, "view_count": 7},
+        }
+        for app in (core.app, development.app, core.web_app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                with (
+                    patch.object(core, "MODEL_PATH", str(self.path)),
+                    patch.object(core, "_ENSEMBLE", SimpleNamespace(K=32, V=7)),
+                    patch.object(core, "_MALGRAPH_RUNTIME", None),
+                ):
+                    response = await client.get("/model-info")
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json(), expected)
+                    self.assertEqual((await client.get("/readyz")).json()["model_count"], 32)
+                missing_path = self.path.with_name("missing.pkl")
+                with patch.object(core, "MODEL_PATH", str(missing_path)), patch.object(core, "_ENSEMBLE", None):
+                    response = await client.get("/model-info")
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json(), {
+                        "file": {**dict.fromkeys(expected["file"]), "path": str(missing_path)},
+                        "status": "not_loaded",
+                        "ensemble": None,
+                    })
+
+    async def test_model_probes_include_malgraph_only_when_available(self):
+        available = {"model": object()}
+        cases = [
+            ("cached", True, available, (), None, True, False),
+            ("valid checkpoint", True, None, ("MalGraph",), None, True, True),
+            ("invalid checkpoint", True, None, ("MalGraph",), OSError("invalid weights"), False, True),
+            ("no slot", True, None, (), None, False, False),
+            ("disabled", False, available, ("MalGraph",), None, False, False),
+        ]
+        for app in (core.app, development.app, core.web_app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                for endpoint in ("/health", "/model-info"):
+                    for name, enabled, cached, names, error, expected, load in cases:
+                        with self.subTest(endpoint=endpoint, case=name):
+                            ensemble = SimpleNamespace(K=33 if names else 32, V=15, _model_names=names)
+                            with (
+                                patch.object(core, "MODEL_PATH", str(self.path)),
+                                patch.object(core, "_ENSEMBLE", ensemble),
+                                patch.object(core, "_load_ensemble", return_value=ensemble),
+                                patch.object(core, "MALGRAPH_ENABLED", enabled),
+                                patch.object(core, "_MALGRAPH_RUNTIME", cached),
+                                patch.object(core, "_load_malgraph_runtime", return_value=available, side_effect=error) as loader,
+                            ):
+                                response = await client.get(endpoint)
+                                self.assertEqual(response.status_code, 200, response.text)
+                                payload = response.json()
+                                if expected:
+                                    self.assertIs(payload["malgraph"], True)
+                                else:
+                                    self.assertNotIn("malgraph", payload)
+                                summary = payload if endpoint == "/health" else payload["ensemble"]
+                                self.assertEqual(summary["model_count"], ensemble.K)
+                                self.assertEqual(loader.call_count, int(load))
+
+    async def test_admin_config_keeps_deployment_diagnostics(self):
+        for app in (core.app, development.app, core.web_app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                with patch.object(core, "_MALGRAPH_RUNTIME", {"device": torch.device("cpu")}):
+                    response = await client.get("/admin/config")
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json()["disasm_backend"], "smda")
+                    self.assertEqual(response.json()["malgraph_device"], "cpu")
+
     async def test_four_interfaces_and_raw_dimensions(self):
         for app, full in [(core.app, False), (development.app, True)]:
             single = await self.single(app)
@@ -114,12 +241,12 @@ class Contracts(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(single.status_code, 200, single.text)
             self.assertEqual(directory.status_code, 200, directory.text)
             a, b = single.json(), directory.json()["Results"][0]
-            self.assertEqual(a["MD5"], b["MD5"])
             self.assertEqual(a["IsMalicious"], b["IsMalicious"])
             self.assertEqual(a["ScanResult"]["VirusName"], b["ScanResult"]["VirusName"])
             self.assertEqual("Score" in a, full)
             self.assertEqual("Timing" in directory.json()["Summary"], full)
             if full:
+                self.assertEqual(a["MD5"], b["MD5"])
                 self.assertEqual(a["Score"], b["Score"])
                 self.assertEqual(a["ScanResult"]["ModelStats"]["AggregationMethod"], "equal_weight_mean")
                 for result in [a, b]:
@@ -130,6 +257,8 @@ class Contracts(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result["ScanResult"]["ModelStats"]["OkModels"], 2)
             else:
                 self.assertEqual(set(a), {"MD5", "SHA256", "IsMalicious", "ScanResult"})
+                self.assertEqual(set(b), {"SHA256", "FilePath", "IsMalicious", "ScanResult"})
+                self.assertNotIn("MD5", b)
                 self.assertEqual(set(directory.json()["Summary"]), {"TotalFiles", "ScannedFiles", "MaliciousCount", "BenignCount", "ErrorCount"})
                 self.assertEqual(set(a["ScanResult"]), {"VirusName", "Packed"})
         for model in self.ens._models.values():
@@ -157,10 +286,24 @@ class Contracts(unittest.IsolatedAsyncioTestCase):
     async def test_hash_short_circuit_and_names(self):
         hit = {"MD5": "m", "SHA256": "s", "IsMalicious": True, "Status": 1,
                "Score": 1.0, "Source": "sha256", "ScanResult": {"VirusName": "old-family"}}
-        with patch.object(core, "_hash_precheck", return_value=hit), patch.object(core, "_hash_precheck_file", return_value=hit), patch.object(core, "_load_ensemble", side_effect=AssertionError("must not load")):
-            for app in [core.app, development.app]:
-                self.assertEqual((await self.single(app)).json()["ScanResult"]["VirusName"], "Malicious")
-                self.assertEqual((await self.directory(app)).json()["Results"][0]["ScanResult"]["VirusName"], "Malicious")
+        patches = self.store_hit(hit)
+        for item in patches:
+            item.start()
+        try:
+            with patch.object(core, "_load_ensemble", side_effect=AssertionError("must not load")):
+                # Production renames the hit for the business contract.
+                self.assertEqual((await self.single(core.app)).json()["ScanResult"]["VirusName"], "Malicious")
+                self.assertEqual((await self.directory(core.app)).json()["Results"][0]["ScanResult"]["VirusName"], "Malicious")
+                # The Web-compatible listener keeps the stored result as it is.
+                self.assertEqual((await self.single(core.web_app)).json()["ScanResult"]["VirusName"], "old-family")
+            # The development contract is pure model: a hash hit never short-circuits it.
+            with patch.object(core, "_load_ensemble", return_value=self.ens):
+                result = (await self.single(development.app)).json()
+                self.assertNotEqual(result["ScanResult"].get("VirusName"), "Malicious")
+                self.assertIn("PerModelScores", result["ScanResult"])
+        finally:
+            for item in reversed(patches):
+                item.stop()
         self.assertEqual(hit["ScanResult"]["VirusName"], "old-family")
 
     async def test_hash_names_across_production_development_web_and_stream(self):
@@ -168,42 +311,51 @@ class Contracts(unittest.IsolatedAsyncioTestCase):
             with self.subTest(source=source, fuzzy_type=match.get("fuzzy_type")):
                 hit = core._build_hash_hit_result("m", "s", "c", "input.exe", 256, match, source)
                 original = json.loads(json.dumps(hit))
-                with patch.object(core, "_hash_precheck", return_value=hit), \
-                     patch.object(core, "_hash_precheck_file", return_value=hit), \
-                     patch.object(core, "_load_ensemble", side_effect=AssertionError("hash hit must not load models")):
-                    for app in (core.app, development.app, core.web_app):
-                        single = await self.single(app)
-                        directory = await self.directory(app)
-                        self.assertEqual(single.status_code, 200, single.text)
-                        self.assertEqual(directory.status_code, 200, directory.text)
-                        body = directory.json()
-                        self.assertEqual(body["Summary"]["MaliciousCount"], 1)
-                        self.assertEqual(body["Summary"]["BenignCount"], 0)
-                        self.assertEqual(body["Summary"]["ScannedFiles"], 1)
-                        for result in (single.json(), body["Results"][0]):
-                            self.assertTrue(result["IsMalicious"])
-                            if app is core.web_app:
-                                self.assertNotIn("VirusName", result["ScanResult"])
-                            else:
-                                self.assertEqual(result["ScanResult"]["VirusName"], expected)
-                            if app is core.app:
-                                self.assertNotIn("StatusLabel", result)
-                                self.assertNotIn("HashMatch", result["ScanResult"])
-                            else:
-                                self.assertEqual(result["StatusLabel"], expected)
-                                self.assertEqual(result["Status"], 1)
-                                self.assertEqual(result["Score"], 1.0)
-                                self.assertEqual(result["Source"], source)
-                                self.assertEqual(result["ScanResult"]["HashMatch"], match)
-                    stream = await self.request(core.web_app, "/predict-stream",
-                                                params={"include_de": "false"},
-                                                files={"file": ("input.exe", pe_bytes())})
-                    self.assertEqual(stream.status_code, 200, stream.text)
-                    final = [json.loads(line) for line in stream.text.splitlines()][-1]
-                    self.assertEqual(final["event"], "result")
-                    self.assertEqual(final["data"]["StatusLabel"], expected)
-                    self.assertTrue(final["data"]["IsMalicious"])
-                    self.assertNotIn("VirusName", final["data"]["ScanResult"])
+                patches = self.store_hit(hit)
+                for item in patches:
+                    item.start()
+                try:
+                    with patch.object(core, "_load_ensemble", side_effect=AssertionError("hash hit must not load models")):
+                        for app in (core.app, core.web_app):
+                            single = await self.single(app)
+                            directory = await self.directory(app)
+                            self.assertEqual(single.status_code, 200, single.text)
+                            self.assertEqual(directory.status_code, 200, directory.text)
+                            body = directory.json()
+                            self.assertEqual(body["Summary"]["MaliciousCount"], 1)
+                            self.assertEqual(body["Summary"]["BenignCount"], 0)
+                            self.assertEqual(body["Summary"]["ScannedFiles"], 1)
+                            for result in (single.json(), body["Results"][0]):
+                                self.assertTrue(result["IsMalicious"])
+                                if app is core.web_app:
+                                    self.assertNotIn("VirusName", result["ScanResult"])
+                                else:
+                                    self.assertEqual(result["ScanResult"]["VirusName"], expected)
+                                if app is core.app:
+                                    self.assertNotIn("StatusLabel", result)
+                                    self.assertNotIn("HashMatch", result["ScanResult"])
+                                else:
+                                    self.assertEqual(result["StatusLabel"], expected)
+                                    self.assertEqual(result["Status"], 1)
+                                    self.assertEqual(result["Score"], 1.0)
+                                    self.assertEqual(result["Source"], source)
+                                    self.assertEqual(result["ScanResult"]["HashMatch"], match)
+                finally:
+                    for item in reversed(patches):
+                        item.stop()
+                patches = self.store_hit(hit)
+                for item in patches:
+                    item.start()
+                stream = await self.request(core.web_app, "/predict-stream",
+                                            params={"include_de": "false"},
+                                            files={"file": ("input.exe", pe_bytes())})
+                for item in reversed(patches):
+                    item.stop()
+                self.assertEqual(stream.status_code, 200, stream.text)
+                final = [json.loads(line) for line in stream.text.splitlines()][-1]
+                self.assertEqual(final["event"], "result")
+                self.assertEqual(final["data"]["StatusLabel"], expected)
+                self.assertTrue(final["data"]["IsMalicious"])
                 self.assertEqual(hit, original)
 
     async def test_development_partial_models_keep_counts_and_exclusion_reasons(self):
@@ -221,18 +373,22 @@ class Contracts(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(scan["ModelStats"]["ExcludedModels"], {"IMCFN": "model_pipeline_skipped"})
             self.assertNotIn("AggregatedModels", scan["ModelStats"])
 
-    async def test_development_hash_short_circuit_hides_model_fields(self):
+    async def test_development_never_short_circuits_hash_hits(self):
         hit = core._build_hash_hit_result("m", "s", "c", "input.exe", 256, {"sha256": "s"}, "sha256_db")
-        with patch.object(core, "_hash_precheck", return_value=hit), patch.object(core, "_hash_precheck_file", return_value=hit):
+        patches = self.store_hit(hit)
+        for item in patches:
+            item.start()
+        try:
             for response in [await self.single(development.app), await self.directory(development.app)]:
                 self.assertEqual(response.status_code, 200, response.text)
                 body = response.json()
                 result = body["Results"][0] if "Results" in body else body
-                self.assertNotIn("PerModelPreds", result["ScanResult"])
-                self.assertNotIn("PerModelDetails", result["ScanResult"])
-                self.assertNotIn("ModelStats", result["ScanResult"])
-                self.assertEqual(result["Source"], "sha256_db")
-                self.assertEqual(result["ScanResult"]["HashMatch"], {"sha256": "s"})
+                self.assertNotEqual(result.get("Source"), "sha256_db")
+                self.assertNotIn("HashMatch", result["ScanResult"])
+                self.assertIn("PerModelScores", result["ScanResult"])
+        finally:
+            for item in reversed(patches):
+                item.stop()
         self.assertIn("PerModelPreds", hit["ScanResult"])
 
     async def test_exact_half_is_benign_everywhere(self):
@@ -471,26 +627,26 @@ class HashNamingTests(unittest.TestCase):
                 self.assertEqual(named, hit)
                 self.assertEqual(pipeline._hash_result(hit, names=False), hit)
 
-    def test_memory_and_file_prechecks_keep_exact_hash_precedence(self):
-        with tempfile.TemporaryDirectory(prefix="hash-naming-fixture-") as directory:
-            path = Path(directory) / "input.exe"
-            path.write_bytes(pe_bytes())
-            for source, match, expected in HASH_NAME_CASES:
-                with self.subTest(source=source, match=match):
-                    exact = source in ("sha256_db", "md5_db")
-                    with patch.object(core, "_sha256_db", object()), \
-                         patch.object(core, "_md5_db", object()), \
-                         patch.object(core, "_fuzzy_db", object()), \
-                         patch.object(core, "_lookup_hashes", return_value=(match, source) if exact else (None, None)), \
-                         patch.object(core, "_lookup_fuzzy", return_value=(match, source)) as fuzzy:
-                        memory = core._hash_precheck(pe_bytes(), path.name, 256)
-                        streamed = core._hash_precheck_file(str(path))
-                        self.assertEqual(memory, streamed)
-                        self.assertEqual(memory["StatusLabel"], expected)
-                        if exact:
-                            fuzzy.assert_not_called()
-                        else:
-                            self.assertEqual(fuzzy.call_count, 2)
+    def test_production_lookup_prefers_exact_hash_over_fuzzy(self):
+        from engine.production_signatures import Pair, ProductionLookup
+
+        lookup = ProductionLookup(core, Pair(Path("."), None))
+        patch_fuzzy = patch.object(core.config, "FUZZY_DB_ENABLED", True)
+        patch_fuzzy.start()
+        self.addCleanup(patch_fuzzy.stop)
+        for source, match, expected in HASH_NAME_CASES:
+            with self.subTest(source=source, match=match):
+                exact = source in ("sha256_db", "md5_db")
+                with patch.object(lookup, "exact", return_value=match if exact else None),                      patch.object(lookup, "fuzzy", return_value=(None if exact else match, True)) as fuzzy:
+                    result = lookup.precheck(b"\x00" * 32, "m", "c", "input.exe", 256,
+                                             pe_bytes(), 1024)
+                    self.assertIsNotNone(result)
+                    self.assertEqual(result["StatusLabel"], expected)
+                    if exact:
+                        fuzzy.assert_not_called()
+                    else:
+                        self.assertEqual(fuzzy.call_count, 1)
+
 
 
 class PolicyTests(unittest.TestCase):
