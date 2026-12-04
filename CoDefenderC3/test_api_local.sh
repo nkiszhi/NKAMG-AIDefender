@@ -14,6 +14,7 @@ fi
 
 exec "$python_exe" -B -u -X utf8 - "$project_dir" "$@" <<'PY'
 import argparse
+from datetime import datetime
 from hashlib import md5, sha256
 from http.client import HTTPException
 import json
@@ -35,6 +36,7 @@ DEFAULT_DIRECTORIES = (
 MAX_SAMPLE = 16 * 1024 * 1024
 DEFAULT_SIGNATURE_ZIP = Path("/mnt/hgfs/VM_Share/models/vtcsv.zip")
 MAX_SIGNATURE_ZIP = 128 * 1024 * 1024  # server MAX_ZIP
+DEFAULT_REPORT_DIR = Path(sys.argv[1]).parent / ".dev" / "api-test-reports"
 
 
 def get_sample(path):
@@ -77,6 +79,9 @@ def parse_args():
     parser.add_argument("--directory", dest="directories", action="append", metavar="PATH",
                         help="服务端扫描路径，可重复指定；不传则扫描 " + "、".join(DEFAULT_DIRECTORIES))
     parser.add_argument("--sample", type=Path, help="单文件检测使用的本机 PE；不传则从扫描目录自动选择")
+    parser.add_argument("--startup-timeout", type=int, default=300, help="等待模型就绪的秒数，默认 300")
+    parser.add_argument("--report", type=Path, metavar="PATH",
+                        help=f"TXT 报告路径（不覆盖已有文件），默认在 {DEFAULT_REPORT_DIR} 下按时间命名")
     parser.add_argument("--timeout", type=int, default=950, help="每次扫描请求的等待上限（秒），默认 950")
     parser.add_argument("--update-signatures", action="store_true", help="上传 ZIP 并等待日更任务；会修改目标签名卷，仅用于隔离测试卷")
     parser.add_argument("--signature-zip", type=Path, help=f"上传包，默认 {DEFAULT_SIGNATURE_ZIP}")
@@ -89,7 +94,7 @@ def parse_args():
         require(url.scheme in {"http", "https"} and url.hostname in {"127.0.0.1", "localhost", "::1"}
                 and url.username is None and url.path in {"", "/"} and not (url.query or url.fragment),
                 "--url 必须是本机回环地址，不能带认证、路径或查询参数")
-        require(args.timeout > 0 and args.signature_job_timeout > 0, "超时时间必须大于 0")
+        require(min(args.timeout, args.startup_timeout, args.signature_job_timeout) > 0, "超时时间必须大于 0")
         require(args.signature_zip is None or args.update_signatures, "--signature-zip 必须与 --update-signatures 一起使用")
         for directory in args.directories:
             require(os.path.isabs(directory) or directory.startswith("/"), f"--directory 必须是服务端绝对路径: {directory}")
@@ -98,7 +103,25 @@ def parse_args():
     return args
 
 
-def update_signatures(api, args):
+def wait_for_model(api, seconds, emit):
+    deadline = time.monotonic() + seconds
+    last = "尚未收到就绪响应"
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            data = api.call("GET", "/readyz", timeout=min(3, remaining))
+            if data.get("ready") is True and all(
+                type(data.get(key)) is int and data[key] > 0 for key in ("model_count", "view_count")
+            ):
+                return f"model_count={data['model_count']} view_count={data['view_count']}"
+            last = "未收到 ready=true 和有效的模型/视图数量"
+        except (OSError, HTTPException, ValueError) as error:
+            last = str(error)
+        emit(f"[WAIT] 模型未就绪: {last}")
+        time.sleep(min(2, max(0, deadline - time.monotonic())))
+    raise ValueError(f"等待模型就绪超过 {seconds} 秒，未执行其他接口: {last}")
+
+
+def update_signatures(api, args, emit):
     path = args.signature_zip or DEFAULT_SIGNATURE_ZIP
     require(path.is_file(), f"找不到签名 ZIP: {path}")
     with path.open("rb") as handle:
@@ -112,7 +135,7 @@ def update_signatures(api, args):
                          timeout=args.timeout)
     job_id = submitted.get("job_id", "")
     require(isinstance(job_id, str) and re.fullmatch(r"[0-9a-f]{32}", job_id), "上传响应缺少有效的 job_id")
-    print(f"[JOB ] HTTP 202 job_id={job_id} status={submitted.get('status')}", flush=True)
+    emit(f"[JOB ] HTTP 202 job_id={job_id} status={submitted.get('status')}")
     deadline = time.monotonic() + args.signature_job_timeout
     while (remaining := deadline - time.monotonic()) > 0:
         job = api.call("GET", JOB + job_id, timeout=min(api.timeout, remaining))
@@ -126,16 +149,17 @@ def update_signatures(api, args):
     raise ValueError(f"job_id={job_id} 等待超时；任务可能仍在运行，请查询状态，不要直接重传")
 
 
-def main():
-    args = parse_args()
-    api = Client(args.url, min(90, args.timeout))
+def run_tests(args, emit):
+    def log_response(method, url, status, body):
+        emit(f"[HTTP] {method} {url} -> HTTP {status}\n" +
+             (body.decode("utf-8", errors="replace") if body else "（响应正文为空）"))
+
+    api = Client(args.url, min(90, args.timeout), response_hook=log_response)
     counts = {"PASS": 0, "FAIL": 0}
-    print(f"服务: {api.url}\n扫描目录（分别递归，使用服务默认 include_de）:", flush=True)
-    for directory in args.directories:
-        print(f"  - {directory}", flush=True)
+    emit(f"服务: {api.url}")
 
     def check(label, operation):
-        print(f"[RUN ] {label}", flush=True)
+        emit(f"[RUN ] {label}")
         started = time.monotonic()
         try:
             detail = operation()
@@ -144,7 +168,20 @@ def main():
         else:
             result = "PASS"
         counts[result] += 1
-        print(f"[{result}] {label} ({time.monotonic() - started:.2f}s) {detail or ''}", flush=True)
+        emit(f"[{result}] {label} ({time.monotonic() - started:.2f}s) {detail or ''}")
+        return result == "PASS"
+
+    def finish():
+        emit(f"\n汇总: PASS {counts['PASS']} / FAIL {counts['FAIL']}")
+        return int(counts["FAIL"] > 0)
+
+    if not check(f"GET /readyz (等待模型，最多 {args.startup_timeout} 秒)",
+                 lambda: wait_for_model(api, args.startup_timeout, emit)):
+        return finish()
+
+    emit("扫描目录（分别递归，使用服务默认 include_de）:")
+    for directory in args.directories:
+        emit(f"  - {directory}")
 
     def get_checked(path, predicate, message, summary):
         data = api.call("GET", path)
@@ -159,8 +196,6 @@ def main():
 
     check("GET /livez", lambda: get_checked("/livez", lambda d: d.get("alive") is True,
                                              "alive != true", lambda d: "alive=true"))
-    check("GET /readyz", lambda: get_checked("/readyz", lambda d: d.get("ready") is True and d["model_count"] > 0,
-                                              "模型未就绪", lambda d: f"model_count={d['model_count']}"))
     check("GET /health", lambda: get_checked("/health", lambda d: d.get("status") == "ok" and d["model_count"] > 0,
                                               "模型健康检查失败", lambda d: f"status=ok model_count={d['model_count']}"))
     check("GET /metrics", lambda: get_checked("/metrics", lambda d: d.get("models_loaded") is True,
@@ -223,11 +258,32 @@ def main():
         check(f"POST /predict-directory ({directory})", lambda: scan_directory(directory))
     if args.update_signatures:
         check(f"POST /update-signatures + GET 任务状态 ({args.signature_zip or DEFAULT_SIGNATURE_ZIP})",
-              lambda: update_signatures(api, args))
+              lambda: update_signatures(api, args, emit))
     else:
-        print("[SKIP] 上传签名 ZIP（需显式指定 --update-signatures，且仅用于隔离测试卷）")
-    print(f"\n汇总: PASS {counts['PASS']} / FAIL {counts['FAIL']}")
-    return int(counts["FAIL"] > 0)
+        emit("[SKIP] 上传签名 ZIP（需显式指定 --update-signatures，且仅用于隔离测试卷）")
+    return finish()
+
+
+def main():
+    args = parse_args()
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    path = args.report or (DEFAULT_REPORT_DIR / f"test_api_local_{stamp}.txt")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        report = path.open("x", encoding="utf-8", newline="\n")
+    except OSError as error:
+        print(f"无法创建 TXT 报告 {path}: {error}", file=sys.stderr)
+        return 1
+    with report:
+        def emit(text):
+            print(text, file=report, flush=True)
+
+        emit(f"TXT 报告: {path.absolute()}")
+        try:
+            return run_tests(args, emit)
+        except KeyboardInterrupt:
+            emit("\n[STOP] 测试已中断；已输出的结果已保存。")
+            return 130
 
 
 sys.exit(main())

@@ -57,13 +57,15 @@ HTTP 202 只表示任务已受理；查询返回的 `job_id`，直到 `published
 
 ### Linux：逐项测试本地生产 API
 
-在另一终端等待服务启动后，从仓库根目录运行：
+在另一终端启动服务后，可立即从仓库根目录运行；脚本会先轮询 `/readyz`，确认模型加载完成再测试其他接口：
 
 ```bash
 bash CoDefenderC3/test_api_local.sh
 ```
 
-脚本默认连接 `http://127.0.0.1:8000`（Linux 本地启动端口）；其他端口用 `--url` 或 `BASE_URL` 指定。目录检测默认分别递归扫描 `/mnt/hgfs/VM_Share/models/testsamples/malicious` 和 `/mnt/hgfs/VM_Share/models/testsamples/benign`，并分别打印结果。可重复指定 `--directory` 来替换默认目录列表。单文件检测按目录顺序选择一个可读 PE，也可用 `--sample` 显式指定。脚本逐项输出 `PASS` / `FAIL`，失败时返回非零状态；默认只测试管理写接口的拒绝路径，不修改服务状态。
+脚本默认连接 `http://127.0.0.1:8000`（Linux 本地启动端口）；其他端口用 `--url` 或 `BASE_URL` 指定。目录检测默认分别递归扫描 `/mnt/hgfs/VM_Share/models/testsamples/malicious` 和 `/mnt/hgfs/VM_Share/models/testsamples/benign`，并分别记录结果。可重复指定 `--directory` 来替换默认目录列表。单文件检测按目录顺序选择一个可读 PE，也可用 `--sample` 显式指定。脚本将等待记录、各接口的 HTTP 状态码、完整响应正文和 `PASS` / `FAIL` 汇总写入 UTF-8 TXT，不在终端打印测试结果。默认报告位于仓库根目录的 `.dev/api-test-reports/test_api_local_<时间>.txt`，也可用 `--report PATH` 指定新文件（不覆盖已有报告）。目录扫描会记录每个文件的结果，所以样本多时报告可能较大。
+
+默认最多等待模型 300 秒，可用 `--startup-timeout 600` 调整。若未就绪，脚本会保存等待记录、跳过其余接口并返回非零状态；实际接口测试失败也返回非零状态。默认只测试管理写接口的拒绝路径，不修改服务状态。
 
 要测试实际签名日更，仅在使用**已初始化的隔离签名卷**的实例上运行：
 

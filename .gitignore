@@ -61,3 +61,5 @@ CoDefenderC3/scan-results/
 
 # Generated multi-million-row retrain audit/selection artifacts (local only)
 outputs/retrain-implementation-2026-11-13/
+/CoDefenderC3/published_model
+/CoDefenderC3/published_model/fusion_policy.json
