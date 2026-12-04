@@ -19,6 +19,9 @@ web/config.ini.before-dual-*.bak
 .pytest_cache/
 
 # CoDefenderC3 derived artifacts / large files
+CoDefenderC3/.local/signature-volume-next/
+CoDefenderC3/signature-seeds/
+CoDefenderC3/signatures/
 CoDefenderC3/.feature_cache/
 CoDefenderC3/_tools/ember.zip
 CoDefenderC3/*.pyc
@@ -31,6 +34,9 @@ CoDefenderC3/tmp*/
 CoDefenderC3/models/MalGraph_2022/saved/features.jsonl
 CoDefenderC3/**/*.jsonl
 !CoDefenderC3/models/MalGraph_2022/saved/train_external_function_name_vocab.jsonl
+
+# --- 发布目录：bundle 权重大文件不入库，规则/manifest 入库可追溯 ---
+CoDefenderC3/published_model/*.pkl
 
 # --- 测评/构建产物（体积大，不入库；脚本保留） ---
 codefender-c3-smda.tar

@@ -103,8 +103,21 @@ class ModelInputContract:
                 or not isinstance(doc["implementation_revision"],str) or not SHA_RE.fullmatch(doc["implementation_revision"])):
             raise ContractError("exact package versions and implementation revision required")
         required={"view","engine","constructor","class_identity","tensor_dtype","output","output_container"}
+        special_required={"engine","pipeline","output","output_container"}
         for name,spec in doc["models"].items():
-            if not isinstance(spec,dict) or set(spec)!=required:
+            if not isinstance(spec,dict):
+                raise ContractError("complete model input/constructor/output spec required: "+name)
+            if spec.get("engine")=="special":
+                # A special model owns its own pipeline (MalGraph reads the
+                # CFG/FCG graph, not a feature view), so it has no view and no
+                # constructor.  The serving path fills its score column from
+                # that pipeline; the contract only pins the pipeline name.
+                if (set(spec)!=special_required or not isinstance(spec["pipeline"],str)
+                        or not spec["pipeline"] or spec["output"]!="probability_1"
+                        or spec["output_container"]!="first_if_tuple"):
+                    raise ContractError("complete special model spec required: "+name)
+                continue
+            if set(spec)!=required:
                 raise ContractError("complete model input/constructor/output spec required: "+name)
             if (not isinstance(spec["view"],str) or spec["view"] not in feature.view_names or spec["engine"] not in ("numpy","pytorch")
                     or not isinstance(spec["constructor"],dict) or spec["output_container"]!="first_if_tuple"):
@@ -220,6 +233,11 @@ class ModelInputContract:
                     continue
                 raise ContractError("model package version mismatch: "+name)
         for spec in doc["models"].values():
+            if spec.get("engine")=="special":
+                # A special pipeline model has no imported class and no
+                # source file of its own; its runtime and weights are pinned
+                # by the pipeline descriptor instead.
+                continue
             identity=spec["class_identity"]; file=PROJECT/identity["source"]
             if file.resolve()!=file or not file.resolve().is_relative_to(PROJECT) or not file.is_file() or file_hash(file)!=identity["source_sha256"]:
                 raise ContractError("model source identity mismatch")
@@ -242,6 +260,12 @@ class ModelInputContract:
 
     def validate_model(self,name,model,actual_kwargs):
         spec=self.spec(name)
+        if spec.get("engine")=="special":
+            # The pipeline model is scored by its own runtime; the contract
+            # pins the pipeline and nothing else about its constructor.
+            if canonical(actual_kwargs)!=canonical({}):
+                raise ContractError("special model constructor must be empty: "+name)
+            return None
         if model is None or canonical(actual_kwargs)!=canonical(spec["constructor"]):
             raise ContractError("missing model or actual constructor mismatch: "+name)
         self.verify_class(name,type(model))

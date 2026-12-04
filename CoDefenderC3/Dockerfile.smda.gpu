@@ -41,7 +41,7 @@
 #      ② 多了 train / serve 两个 target（哈希预检开关不同）。
 #     反汇编后端、特征口径、模型权重、引擎逻辑完全一致 ⇒ 两个版本的分数可比。
 # =============================================================================
-ARG BASE_PYTHON=python:3.10-slim-bookworm
+ARG BASE_PYTHON=python:3.11-slim-bookworm
 FROM ${BASE_PYTHON} AS base
 
 # ── 系统依赖（ppdeep / yara-python 需编译，装完即卸载）────────────────────
@@ -113,6 +113,17 @@ COPY ensemble.pkl ./ensemble.pkl
 # fusion_policy.json 必须与 bundle 同目录，由 _attach_sibling_fusion 自动读取；
 # 不要设置 CODEFENDER_FUSION_POLICY（会覆盖同目录约定）。
 COPY published_model/ ./published_model/
+
+# ── MalGraph：固定的 SMDA 5.0.2 运行时 ────────────────────────────────
+# 2026-12 的 MalGraph 重训用的是 SMDA 5.0.2 的图语义（去重后的 FCG 边、
+# 从块指令恢复的 API 调用边、原始 API 名）。D/E 特征仍然走镜像自带的
+# SMDA 4.3.10（32 个 p10 模型的输入与训练缓存逐字节一致），只有 CFG/FCG
+# 图这条路径使用下面这套固定运行时。smda 5.0.2 / demangle / purepdb 都要求
+# Python >= 3.11，所以镜像基线必须是 3.11。
+RUN pip3 install --no-cache-dir --no-deps --target /app/_tools/smda-5.0.2 \
+    -i https://mirrors.cloud.tencent.com/pypi/simple \
+    --trusted-host mirrors.cloud.tencent.com \
+    "smda==5.0.2" "demangle==0.6.0" "purepdb==0.6.0"
 COPY config.py model_registry.py insn_categories.py ./
 COPY engine/             ./engine/
 COPY core/               ./core/
@@ -135,7 +146,13 @@ ENV OPENBLAS_NUM_THREADS=1 \
     OMP_NUM_THREADS=1 \
     MKL_NUM_THREADS=1 \
     NUMEXPR_NUM_THREADS=1 \
-    CODEFENDER_MODEL_PATH=/app/published_model/trained_models_runtime.pkl \
+    CODEFENDER_MODEL_PATH=/app/p10/trained_models_runtime_mg.pkl \
+    CODEFENDER_MALGRAPH_SMDA_PATH=/app/_tools/smda-5.0.2 \
+    CODEFENDER_MALGRAPH_SMDA_VERSION=5.0.2 \
+    CODEFENDER_MALGRAPH_CKPT=/app/p10/malgraph/best_checkpoint.pt \
+    CODEFENDER_MALGRAPH_VOCAB=/app/p10/malgraph/train_external_function_name_vocab.jsonl \
+    CODEFENDER_MALGRAPH_PARAMS_JSON='{"gnn_type":"graphsage","pool_type":"global_mean_pool","acfg_init_dims":11,"cfg_filters":"64-64","fcg_filters":"64-64","number_classes":1,"dropout_rate":0.2,"ablation_models":"none"}' \
+    CODEFENDER_MALGRAPH_MAX_VOCAB_SIZE=1000 \
     CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT=1 \
     CODEFENDER_HASH_DB_DIR=/app/signatures \
     CODEFENDER_PRODUCTION_SIGNATURE_DIR=/var/lib/codefender/signatures \

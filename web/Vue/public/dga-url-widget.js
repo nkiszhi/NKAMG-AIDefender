@@ -45,7 +45,7 @@
     input.type = 'text'
     input.maxLength = 2048
     input.autocomplete = 'url'
-    input.placeholder = '输入域名或 URL，例如 https://example.com/path'
+    input.placeholder = '请输入要检测的域名或 URL'
     input.setAttribute('aria-label', '输入要检测的域名或URL')
     const button = document.createElement('button')
     button.type = 'submit'
@@ -100,7 +100,8 @@
       const timeout = window.setTimeout(() => controller.abort(), 120000)
 
       try {
-        const response = await fetch('/api-backend/dga/predict', {
+        if (typeof window.nkamgSecureFetch !== 'function') throw new Error('加密传输客户端尚未初始化')
+        const response = await window.nkamgSecureFetch('/api-backend/dga/predict', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ input: value }),
@@ -187,43 +188,59 @@
     const count = document.createElement('span')
     count.textContent = '10 / 10 已完成'
     heading.append(headingTitle, count)
-    const grid = document.createElement('div')
-    grid.className = 'dga-url-widget-model-grid'
+    const tableWrap = document.createElement('div')
+    tableWrap.className = 'dga-url-widget-table-wrap'
+    const table = document.createElement('table')
+    table.className = 'dga-url-widget-table'
+    const thead = document.createElement('thead')
+    const headerRow = document.createElement('tr')
+    for (const label of ['序号', '检测模型', '模型分数', 'p-value', '结果']) {
+      const th = document.createElement('th')
+      th.scope = 'col'
+      th.textContent = label
+      headerRow.append(th)
+    }
+    thead.append(headerRow)
+    const tbody = document.createElement('tbody')
 
     for (const [index, model] of data.models.entries()) {
       const modelVerdict = Number(model.verdict)
       const modelState = modelVerdict === 0 ? 'safe' : modelVerdict === 1 ? 'malicious' : modelVerdict === 2 ? 'suspicious' : 'unknown'
       const modelLabel = modelVerdict === 0 ? '安全' : modelVerdict === 1 ? '恶意' : modelVerdict === 2 ? '可疑' : '未知'
-      const card = document.createElement('article')
-      card.className = `dga-url-widget-model-card is-${modelState}`
-      const top = document.createElement('div')
-      top.className = 'dga-url-widget-model-top'
-      const name = document.createElement('strong')
-      name.textContent = String(model.name || `模型 ${index + 1}`)
-      const result = document.createElement('span')
-      result.className = 'dga-url-widget-model-verdict'
-      result.textContent = modelLabel
-      top.append(name, result)
-      const stats = document.createElement('div')
-      stats.className = 'dga-url-widget-model-stats'
-      for (const [keyName, raw] of [['模型分数', model.score], ['p-value', model.p_value]]) {
-        const item = document.createElement('span')
-        const key = document.createElement('small')
-        key.textContent = keyName
-        const val = document.createElement('b')
-        const number = Number(raw)
-        val.textContent = Number.isFinite(number) ? number.toFixed(4) : '—'
-        item.append(key, val)
-        stats.append(item)
-      }
-      card.append(top, stats)
-      grid.append(card)
+      const row = document.createElement('tr')
+      row.className = `is-${modelState}`
+      const numberCell = document.createElement('td')
+      numberCell.className = 'dga-url-widget-row-number'
+      numberCell.textContent = String(index + 1).padStart(2, '0')
+      const nameCell = document.createElement('th')
+      nameCell.scope = 'row'
+      nameCell.className = 'dga-url-widget-model-name'
+      nameCell.textContent = String(model.name || `模型 ${index + 1}`)
+      const scoreCell = document.createElement('td')
+      scoreCell.textContent = formatScore(model.score)
+      const pValueCell = document.createElement('td')
+      pValueCell.className = 'dga-url-widget-pvalue'
+      pValueCell.textContent = formatScore(model.p_value)
+      const verdictCell = document.createElement('td')
+      const badge = document.createElement('span')
+      badge.className = `dga-url-widget-model-verdict is-${modelState}`
+      badge.textContent = modelLabel
+      verdictCell.append(badge)
+      row.append(numberCell, nameCell, scoreCell, pValueCell, verdictCell)
+      tbody.append(row)
     }
+    table.append(thead, tbody)
+    tableWrap.append(table)
     const note = document.createElement('p')
     note.className = 'dga-url-widget-model-note'
     note.textContent = '模型分数与 p-value 用于展示各模型输出，不代表经过校准的恶意概率。'
-    modelsSection.append(heading, grid, note)
+    modelsSection.append(heading, tableWrap, note)
     container.append(modelsSection)
+  }
+
+  function formatScore(value) {
+    const number = Number(value)
+    return Number.isFinite(number) ? number.toFixed(4) : '—'
   }
 
   function formatDuration(value) {

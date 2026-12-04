@@ -8,3 +8,6 @@ scipy>=1.7
 httpx>=0.28
 requests>=2.32
 pymysql>=1.1
+# The mirrored main Web tree imports it (encrypted task transport); the
+# mirror stage runs those tests without installing the Web requirements.
+cryptography>=42.0.0

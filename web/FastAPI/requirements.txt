@@ -3,3 +3,4 @@ uvicorn[standard]>=0.30.0
 python-multipart>=0.0.9
 requests>=2.32.0
 pymysql>=1.1.0
+cryptography>=42.0.0

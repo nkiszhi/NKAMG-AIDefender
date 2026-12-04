@@ -19,7 +19,12 @@ from models.input_contract import ModelInputContract, ARTIFACT_SCHEMA
 def contract_layout(contract):
     groups = {}
     for name in contract.model_names:
-        groups.setdefault(contract.spec(name)["view"], []).append(name)
+        spec = contract.spec(name)
+        if spec.get("engine") == "special":
+            # A special pipeline model owns no view; it is scored by its own
+            # runtime and only appears in the contract's ordered allowlist.
+            continue
+        groups.setdefault(spec["view"], []).append(name)
     indices = {view: [contract.model_names.index(n) for n in members] for view, members in groups.items()}
     return groups, indices
 
@@ -32,7 +37,7 @@ def validate_binding(ens, *, require_policy=True):
     groups, indices = contract_layout(contract)
     names = list(contract.model_names)
     types = {n: contract.spec(n)["engine"] for n in names}
-    kwargs = {n: contract.spec(n)["constructor"] for n in names}
+    kwargs = {n: contract.spec(n).get("constructor", {}) for n in names}
     if (ens._model_names != names or ens._model_types != types or ens.view_groups != groups
             or ens._view_indices != indices or ens.K != len(names) or ens.V != len(groups)
             or set(ens._models) != set(names) or canonical(ens._actual_kwargs) != canonical(kwargs)):
@@ -56,7 +61,9 @@ def save_contract_ensemble(ens, path):
     payloads = {}
     for name in contract.model_names:
         model = ens._models[name]
-        if contract.spec(name)["engine"] == "numpy":
+        if contract.spec(name)["engine"] in ("numpy", "special"):
+            # A special pipeline model has no weight tensor in the ensemble:
+            # its runtime loads the pipeline weights from the pinned files.
             value = model
         else:
             value = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}

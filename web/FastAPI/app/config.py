@@ -31,9 +31,9 @@ class Settings:
         self.port = self._getint("server", "port", 5006)
         self.cors_origins = self._get_list("server", "cors_origins", ["*"])
         self.max_upload_size = max(1, min(
-            self._getint("server", "max_upload_size", 1024 * 1024 * 1024),
-            self._getint("uploads", "max_file_size", 1024 * 1024 * 1024),
-            1024 * 1024 * 1024,
+            self._getint("server", "max_upload_size", 100 * 1024 * 1024),
+            self._getint("uploads", "max_file_size", 100 * 1024 * 1024),
+            100 * 1024 * 1024,
         ))
         self.min_free_disk_bytes = max(0, self._getint("uploads", "min_free_disk_bytes", 512 * 1024 * 1024))
         self.orphan_ttl_seconds = max(600, self._getint("uploads", "orphan_ttl_seconds", 3600))
@@ -50,6 +50,16 @@ class Settings:
         self.model_recovery_seconds = max(30, self._getint('codefender', 'recovery_timeout_seconds', 1200))
         self.api_upload_timeout_seconds = max(10, self._getint('uploads', 'api_upload_timeout_seconds', 600))
         self.api_upload_idle_timeout_seconds = max(5, self._getint('uploads', 'api_upload_idle_timeout_seconds', 60))
+        self.secure_transport_enabled = self._get('transport', 'encryption_enabled', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
+        self.secure_transport_required = self._get('transport', 'encryption_required', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
+        self.secure_transport_private_key = _as_path(
+            self._get('transport', 'private_key_path', 'FastAPI/data/transport_private.pem'),
+            'FastAPI/data/transport_private.pem',
+        )
+        if self.secure_transport_required and not self.secure_transport_enabled:
+            raise ValueError('transport.encryption_required 需要先启用 application-layer encryption')
+        if self.secure_transport_enabled and not self.secure_transport_private_key.is_file():
+            raise ValueError('加密传输已启用，但服务器私钥文件不存在')
 
         self.upload_dir = _as_path(self._get("paths", "upload_dir", "FastAPI/uploads"), "FastAPI/uploads")
 

@@ -101,6 +101,20 @@ class ExternalAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {'result': 'Generic.ML.High'})
 
+    async def test_browser_upload_cap_does_not_limit_external_api_upload(self):
+        with patch.object(main.settings, 'max_upload_size', 1):
+            browser = await self.client.post('/detect', files={'file': ('sample.exe', bytes(make_pe()))})
+            self.assertEqual(browser.status_code, 413)
+            api = await self.client.post('/api/v1/detect?wait_seconds=0',
+                                         files={'file': ('sample.exe', bytes(make_pe()))})
+            self.assertEqual(api.status_code, 202)
+
+    def test_api_result_query_default_wait_is_600_seconds(self):
+        schema = main.app.openapi()
+        operation = schema['paths']['/api/v1/detect/tasks/{task_id}']['get']
+        wait = next(param for param in operation['parameters'] if param['name'] == 'wait_seconds')
+        self.assertEqual(wait['schema']['default'], 600)
+
     async def test_failure_deletes_sample_and_is_not_benign(self):
         response = await self.submit_and_process(error=RuntimeError('test model failure'))
         self.assertEqual(response.status_code, 502)
