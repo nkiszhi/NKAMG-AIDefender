@@ -23,7 +23,10 @@
 
 
 # ── 1. 服务框架（缺任一 → 服务起不来）────────────────────────────────────
-numpy>=1.21             # engine/app.py / core / models / feature_extraction 全链路顶层导入
+# 锁定 2.2.6：p10 的 D/E 特征缓存就是用它抽的（v9 特征契约 extractor.packages）。
+# 2.4.x 会让 smda 4.3.10 的反汇编直接返回 status=error（实测 6 个样本 5 个失败）。
+# 训练侧 bundle 契约里 pin 的是训练环境的 numpy 2.4.6，由 CODEFENDER_ALLOW_RUNTIME_MISMATCH=1 放行。
+numpy==2.2.6             # engine/app.py / core / models / feature_extraction 全链路顶层导入
 fastapi>=0.110          # engine/app.py 顶层
 starlette>=0.27         # engine/app.py 直接 from starlette.responses import JSONResponse
                         #   （fastapi 会带上，显式声明以免上游依赖变动后语义漂移）
@@ -91,6 +94,9 @@ tqdm>=4.60              # MalGraph 生产模型：models/MalGraph_2022/{utils,Vo
 #       import tlsh      → scaner/tlsh.py       （官方算法纯 Python 移植，勿装 PyPI tlsh 扩展）
 #       import filetype  → scaner/filetype.py   （本地实现，勿装 PyPI filetype）
 # SMDA 反汇编后端（替代 BinaryNinja，BSD-3，无商业授权）
-smda>=4.3.10
+# 锁定 4.3.10：p10 的 32 个模型的 D/E 特征缓存就是用它抽的；
+# 5.x 的图语义不同，混用会让线上特征与训练缓存不一致。
+# MalGraph 的 CFG/FCG 图另走 /app/_tools/smda-5.0.2（见 Dockerfile）。
+smda==4.3.10
 lief                   # backend_smda 实际导入的 PE 原生依赖，版本约束随 SMDA 解析
 capstone               # backend_smda 的指令/操作数类型，版本约束随 SMDA 解析

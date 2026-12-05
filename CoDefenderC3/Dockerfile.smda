@@ -55,7 +55,7 @@ COPY requirements.txt ./
 RUN pip3 install --no-cache-dir --timeout 300 --progress-bar off \
         -i https://mirrors.cloud.tencent.com/pypi/simple \
         --trusted-host mirrors.cloud.tencent.com \
-        -r requirements.txt smda
+        -r requirements.txt "smda==4.3.10"
 
 # ── 3b. EMBER 特征（V11_ensemble 视角）────────────────────────────────
 # 缺了 ember 包，feature_extraction.unified 会退化成"字节直方图 + 2125 维零"，

@@ -77,7 +77,7 @@ COPY requirements.txt ./
 RUN pip3 install --no-cache-dir --timeout 600 --progress-bar off \
         -i https://mirrors.cloud.tencent.com/pypi/simple \
         --trusted-host mirrors.cloud.tencent.com \
-        -r requirements.txt smda
+        -r requirements.txt "smda==4.3.10"
 
 # ── EMBER 特征（V11_ensemble 视角）────────────────────────────────────
 COPY _tools/ ./_tools/
