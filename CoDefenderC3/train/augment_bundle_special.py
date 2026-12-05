@@ -22,8 +22,8 @@ Usage:
         --bundle runs/<run>/trained_models.pkl \
         --out runs/<run>/trained_models_mg.pkl \
         --name MalGraph --pipeline malgraph \
-        --checkpoint /app/p10/malgraph/best_checkpoint.pt \
-        --vocab /app/p10/malgraph/train_external_function_name_vocab.jsonl \
+        --checkpoint /app/published_model/malgraph/best_checkpoint.pt \
+        --vocab /app/published_model/malgraph/train_external_function_name_vocab.jsonl \
         --params-json '{"gnn_type": "graphsage", ...}'
 """
 import argparse
