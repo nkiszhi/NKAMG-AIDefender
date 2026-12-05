@@ -31,7 +31,24 @@ def _prepare_sample(core, pe_path, ens, expected, include_de):
         contract = ens._input_contract
         extractor = core._get_extractor()
         features = extractor.extract_fast(pe_path)
-        if include_de:
+        malgraph_sample = None
+        analysis_error = None
+        slow_views = set()
+        if include_de and "MalGraph" in ens._model_names:
+            # A MalGraph slot needs the CFG/FCG graph, and the isolated analysis
+            # worker produces it together with the D/E features from one pass.
+            # {} is main's explicit failure sentinel: never silently analyse twice.
+            slow_views = {view for view in ens.view_groups
+                          if any(fid.startswith(("D", "E")) for fid in
+                                 core.config.VIEW_GROUPS.get(view, {}).get("binja_features", []))}
+            malgraph_sample = {}
+            try:
+                analysis = isolated_analysis(pe_path, analysis_timeout())
+                features = dict(features, **analysis["features"])
+                malgraph_sample = analysis.get("malgraph") or {}
+            except Exception as exc:
+                analysis_error = ("timeout" if isinstance(exc, subprocess.TimeoutExpired) else "error", str(exc))
+        elif include_de:
             try:
                 features.update(extractor.extract_de_only(pe_path))
             except Exception:
@@ -42,8 +59,7 @@ def _prepare_sample(core, pe_path, ens, expected, include_de):
         views, meta = core._extract_views_for_single_sample(
             pe_path, required, include_de, expected,
             extracted_features=extracted, input_contract=contract)
-        # No MalGraph slot in the 32-model retrain bundle; no separate slow stage.
-        return views, meta, None, None, set(), time.monotonic() - started
+        return views, meta, malgraph_sample, analysis_error, slow_views, time.monotonic() - started
     features = core._get_extractor().extract_fast(pe_path)
     malgraph_sample = None
     analysis_error = None
