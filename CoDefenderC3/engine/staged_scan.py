@@ -103,9 +103,21 @@ def run_contract_staged(ns, path, filename, size, ens, expected, include_de, on_
     views, meta = ns['_extract_views_for_single_sample'](
         path, required, include_de, expected, extracted_features=extracted,
         input_contract=contract)
+    malgraph_sample = None
+    if include_de and 'MalGraph' in ens._model_names:
+        # The special slot needs the CFG/FCG graph, not a feature view. Use the
+        # same disposable worker as the legacy pipeline; {} is the explicit
+        # failure sentinel so inference reports `unavailable`, never a zero.
+        malgraph_sample = {}
+        try:
+            analysis = isolated_analysis(path, analysis_timeout())
+            malgraph_sample = analysis.get('malgraph') or {}
+        except Exception as error:
+            log.warning('contract-bound MalGraph analysis failed: %s', error)
     results = ns['_predict_per_model'](ens, views, view_meta=meta, pe_path=path,
                                       include_de=include_de,
-                                      selected_models=set(ens._model_names))
+                                      selected_models=set(ens._model_names),
+                                      malgraph_sample=malgraph_sample)
     report = ns['_scan_single_pe'](path, filename, size, ens, expected, include_de,
                                    per_model_override=results)
     report.setdefault('ScanResult', {})['PerModelDetails'] = results

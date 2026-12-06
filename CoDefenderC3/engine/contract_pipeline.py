@@ -42,8 +42,23 @@ def _prepare_sample(core, pe_path, ens, expected, include_de):
         views, meta = core._extract_views_for_single_sample(
             pe_path, required, include_de, expected,
             extracted_features=extracted, input_contract=contract)
-        # No MalGraph slot in the 32-model retrain bundle; no separate slow stage.
-        return views, meta, None, None, set(), time.monotonic() - started
+        # The 33-model bundle keeps MalGraph as an independent special slot:
+        # it contributes a real score column but no feature view. Build its
+        # graph in the same isolated worker used by the legacy pipeline; the
+        # contract views above are never overwritten with worker features.
+        malgraph_sample = None
+        analysis_error = None
+        if include_de and "MalGraph" in ens._model_names:
+            malgraph_sample = {}
+            try:
+                analysis = isolated_analysis(pe_path, analysis_timeout())
+                malgraph_sample = analysis.get("malgraph") or {}
+            except Exception as exc:
+                analysis_error = (
+                    "timeout" if isinstance(exc, subprocess.TimeoutExpired) else "error",
+                    str(exc),
+                )
+        return views, meta, malgraph_sample, analysis_error, set(), time.monotonic() - started
     features = core._get_extractor().extract_fast(pe_path)
     malgraph_sample = None
     analysis_error = None

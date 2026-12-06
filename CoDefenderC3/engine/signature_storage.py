@@ -29,7 +29,9 @@ def write_db(path):
 
 
 def quick_check(conn):
-    if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+    # A shard connection can have a multi-GB owners database attached. It is
+    # checked separately once per batch, not again for each changed shard.
+    if conn.execute("PRAGMA main.quick_check").fetchall() != [("ok",)]:
         raise ValueError("signature SQLite integrity check failed")
 
 
@@ -64,10 +66,12 @@ def sync_dir(path):
             os.close(fd)
 
 
-def seal(path):
+def seal(path, *, check_cancel=None):
+    if check_cancel is not None:
+        check_cancel()
     if path.is_dir():
         for member in path.iterdir():
-            seal(member)
+            seal(member, check_cancel=check_cancel)
         sync_dir(path)
     else:
         with path.open("r+b") as handle:
@@ -174,15 +178,17 @@ def link_db(source, dest):
         copy_db(source, dest)
 
 
-def link_untouched(source, dest, changed):
+def link_untouched(source, dest, changed, *, check_cancel=None):
     for family in (EXACT, FUZZY):
         for sid in range(256):
+            if check_cancel is not None:
+                check_cancel()
             src, dst = shard(source, family, sid), shard(dest, family, sid)
             if (family, sid) not in changed:
                 link_db(src, dst)
 
 
-def apply_black(source, dest, batch, scanner):
+def apply_black(source, dest, batch, scanner, *, check_cancel=None):
     with closing(readonly(batch)) as ops:
         if not ops.execute("""SELECT 1 FROM ops WHERE lane IN ('black_add','black_delete') LIMIT 1""").fetchone():
             return {}
@@ -193,7 +199,11 @@ def apply_black(source, dest, batch, scanner):
         has_fuzzy_adds = ops.execute("""SELECT 1 FROM new_owners n WHERE NOT EXISTS
             (SELECT 1 FROM refs.owners o WHERE o.kind=n.kind AND o.key=n.key AND o.sha=n.sha) LIMIT 1""").fetchone()
     write_owners = bool(has_fuzzy_deletes or has_fuzzy_adds)
+    if check_cancel is not None:
+        check_cancel()
     clone_black(source, dest, write_owners)
+    if check_cancel is not None:
+        check_cancel()
     counts = dict(exact_added=0, exact_deleted=0, owners_added=0, owners_deleted=0,
                   fuzzy_added=0, fuzzy_deleted=0, fuzzy_reassigned=0)
     # Track affected keys on disk, routed by fuzzy shard. Delete by the SHA
@@ -217,6 +227,8 @@ def apply_black(source, dest, batch, scanner):
                 raise ValueError("fuzzy ownership integrity check failed")
     changed = set()
     for sid in exact_sids:
+        if check_cancel is not None:
+            check_cancel()
         original, staged = shard(source, EXACT, sid), shard(dest, EXACT, sid)
         copy_db(original, staged)
         with write_db(staged) as conn:
@@ -236,6 +248,8 @@ def apply_black(source, dest, batch, scanner):
         else:
             staged.unlink()
     for sid in fuzzy_sids:
+        if check_cancel is not None:
+            check_cancel()
         original, staged = shard(source, FUZZY, sid), shard(dest, FUZZY, sid)
         copy_db(original, staged)
         total = 0
@@ -271,16 +285,18 @@ def apply_black(source, dest, batch, scanner):
         else:
             staged.unlink()
     if any(counts.values()):
-        link_untouched(source, dest, changed)
+        link_untouched(source, dest, changed, check_cancel=check_cancel)
     return counts
 
 
-def probe_black(path, scanner):
+def probe_black(path, scanner, *, check_cancel=None):
     if not (path / "MD5_DISABLED").is_file():
         raise ValueError("production blacklist MD5 marker missing")
     with closing(readonly(path / OWNERS)) as conn:
         conn.execute("SELECT kind,key,sha,size,name,sid FROM owners LIMIT 0")
     for sid in range(256):
+        if check_cancel is not None:
+            check_cancel()
         with closing(readonly(shard(path, EXACT, sid))) as conn:
             exact_has_size(conn)
         with closing(readonly(shard(path, FUZZY, sid))) as conn:

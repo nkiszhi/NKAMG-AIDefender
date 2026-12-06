@@ -1,7 +1,7 @@
-"""Signature upload and job status for the production and Web contracts."""
+"""Signature upload, job status and cancellation for production and Web."""
 import asyncio
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
@@ -94,4 +94,22 @@ def register_signature_routes(app, store_provider):
         job = store.status(job_id) if JOB_ID.fullmatch(job_id) else None
         if job is None:
             raise HTTPException(404, detail="signature update job not found")
+        return job
+
+    @app.post("/update-signatures/jobs/{job_id}/cancel", responses={
+        202: {"description": "Cancellation requested; poll the job until cancelled"},
+        404: {"description": "Signature update job not found"},
+        409: {"description": "Job already finished and cannot be cancelled"},
+    })
+    def cancel_signature_job(job_id: str, response: Response):
+        store = store_provider()
+        if store is None or not store.enabled:
+            raise HTTPException(503, detail="production signatures are disabled")
+        job = store.cancel(job_id) if JOB_ID.fullmatch(job_id) else None
+        if job is None:
+            raise HTTPException(404, detail="signature update job not found")
+        if job["status"] == "cancelling":
+            response.status_code = 202
+        elif job["status"] != "cancelled":
+            raise HTTPException(409, detail={"job_id": job_id, "status": job["status"]})
         return job

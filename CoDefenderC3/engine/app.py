@@ -375,8 +375,15 @@ def _resolve_malgraph_vocab_path() -> str:
 
 
 def _extract_state_dict(ckpt_obj: Any) -> Dict[str, Any]:
+    """Return the tensor-bearing state dict from any supported checkpoint format.
+
+    Accepted layouts (newest first):
+      * ``{"model_state": {...}, "model_params": {...}, ...}``  (trained-checkpoint-v1)
+      * ``{"state_dict": {...}}`` / ``{"model_state_dict": {...}}``
+      * a bare state dict
+    """
     if isinstance(ckpt_obj, dict):
-        for key in ("state_dict", "model_state_dict"):
+        for key in ("model_state", "state_dict", "model_state_dict"):
             if key in ckpt_obj and isinstance(ckpt_obj[key], dict):
                 state = ckpt_obj[key]
                 break
@@ -387,6 +394,14 @@ def _extract_state_dict(ckpt_obj: Any) -> Dict[str, Any]:
 
     if not isinstance(state, dict) or not state:
         raise ValueError("empty/invalid MalGraph state dict")
+    if not all(
+        isinstance(k, str) and hasattr(v, "shape")
+        for k, v in state.items()
+    ):
+        raise ValueError(
+            "MalGraph state dict contains non-tensor entries; "
+            "checkpoint layout is not a bare state dict"
+        )
 
     # DataParallel checkpoints may prefix params with 'module.'
     if any(isinstance(k, str) and k.startswith("module.") for k in state):
@@ -395,6 +410,25 @@ def _extract_state_dict(ckpt_obj: Any) -> Dict[str, Any]:
             for k, v in state.items()
         }
     return state
+
+
+def _extract_checkpoint_model_params(ckpt_obj: Any) -> Dict[str, Any]:
+    """Read hyper-parameters frozen into a trained checkpoint, if present.
+
+    ``pool_type`` cannot be inferred from state-dict shapes, so relying on the
+    in-checkpoint record is the only way to avoid a silent max/mean mismatch.
+    Explicit CODEFENDER_MALGRAPH_PARAMS_* settings still win (applied later).
+    """
+    if not isinstance(ckpt_obj, dict):
+        return {}
+    raw = ckpt_obj.get("model_params")
+    if not isinstance(raw, dict):
+        return {}
+    allowed = {
+        "gnn_type", "pool_type", "acfg_init_dims", "cfg_filters",
+        "fcg_filters", "number_classes", "dropout_rate", "ablation_models",
+    }
+    return {k: v for k, v in raw.items() if k in allowed}
 
 
 def _infer_malgraph_params_from_state(state: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[int]]:
@@ -487,9 +521,11 @@ def _load_malgraph_runtime() -> Dict[str, Any]:
         from models.MalGraph_2022.Vocabulary import Vocab
         from models.MalGraph_2022.malgraph import HierarchicalGraphNeuralNetwork
 
-        ckpt = torch.load(ckpt_path, map_location="cpu")
+        ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         state = _extract_state_dict(ckpt)
         inferred_params, inferred_vocab_size = _infer_malgraph_params_from_state(state)
+        # Checkpoint-frozen params (notably pool_type) first; explicit env wins.
+        inferred_params.update(_extract_checkpoint_model_params(ckpt))
         user_params = _load_malgraph_params()
         inferred_params.update(user_params)
         params_dict = inferred_params
@@ -511,6 +547,12 @@ def _load_malgraph_runtime() -> Dict[str, Any]:
             global_log=logger,
         )
         missing, unexpected = model.load_state_dict(state, strict=False)
+        if missing or unexpected:
+            raise RuntimeError(
+                "MalGraph checkpoint mismatch: missing=%d unexpected=%d "
+                "(refusing to score with partially initialised weights)"
+                % (len(missing), len(unexpected))
+            )
 
         req_dev = MALGRAPH_DEVICE.lower()
         if req_dev.startswith("cuda") and not torch.cuda.is_available():

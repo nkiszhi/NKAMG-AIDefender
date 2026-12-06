@@ -13,7 +13,7 @@ import os
 
 # ── 路径配置 (通过环境变量或直接修改) ──
 #  部署/服务统一由 CODEFENDER_MODEL_PATH 指向
-#  published_model/trained_models_runtime.pkl（retrain bundle），配套
+#  published_model/trained_models_runtime_mg.pkl（33 模型 retrain bundle），配套
 #  fusion_policy.json 必须同目录；见 Dockerfile.smda / codefender.smda*.ini。
 #  此处默认值保留 legacy ensemble.pkl，只作训练与离线评测的基线：
 #  train/run_all.py --in-place 会以 legacy 格式覆写 config.MODEL_PATH，

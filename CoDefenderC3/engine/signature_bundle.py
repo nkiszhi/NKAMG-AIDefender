@@ -87,7 +87,7 @@ def inspect_bundle(archive):
     return sorted(entries, key=lambda item: (not item[0].endswith("delete"), item[1].filename))
 
 
-def prepare_operations(archive, entries, dest, scanner):
+def prepare_operations(archive, entries, dest, scanner, *, check_cancel=None):
     rows = 0
     with write_db(dest) as conn:
         conn.executescript("""
@@ -97,12 +97,16 @@ def prepare_operations(archive, entries, dest, scanner):
                                     PRIMARY KEY(kind,key,sha)) WITHOUT ROWID;
         """)
         for lane, info in entries:
+            if check_cancel is not None:
+                check_cancel()
             with archive.open(info) as member, io.TextIOWrapper(member, encoding="utf-8-sig", newline="") as text:
                 reader = csv.reader(text, strict=True)
                 header = [cell.strip().lower() for cell in next(reader, [])]
                 if "sha256" not in header or len(set(header)) != len(header) or "" in header:
                     raise BundleError("CSV must have an unambiguous sha256 header")
-                for values in reader:
+                for index, values in enumerate(reader):
+                    if check_cancel is not None and index % 1024 == 0:
+                        check_cancel()
                     if not values:
                         continue
                     rows += 1

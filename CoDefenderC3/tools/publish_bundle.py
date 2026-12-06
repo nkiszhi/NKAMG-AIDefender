@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """Re-publish the CoDefenderC3 bundle in published_model/ after code changes.
 
-改代码后重新发布 bundle 的一键脚本（约定见 published_model/manifest.json）：
+改代码后重新发布 bundle 的一键脚本（约定见 published_model/MANIFEST.json）：
 
   1. 计算当前 implementation_revision() 并重签发（或签发一个新训练产物）；
-  2. 原子替换 published_model/trained_models_runtime.pkl；
+  2. 原子替换 published_model/trained_models_runtime_mg.pkl（33 模型含 MalGraph）；
   3. 重载发布文件，验证 revision / 模型集 / fusion 规则对齐；
-  4. 更新 published_model/manifest.json。
+  4. 更新 published_model/MANIFEST.json 中对应文件的 sha256（保留其余条目）。
 
 前提：本次代码改动不影响特征准备与模型评分（8 个门禁文件里只是
 CI 修复、日志、接线类改动）。若改动了特征抽取或评分逻辑，请重新训练
@@ -35,9 +35,9 @@ sys.path.insert(0, str(ROOT))
 from models.input_contract import ModelInputContract, implementation_revision
 
 PUB = ROOT / "published_model"
-MODEL_OUT = PUB / "trained_models_runtime.pkl"
+MODEL_OUT = PUB / "trained_models_runtime_mg.pkl"
 FUSION_OUT = PUB / "fusion_policy.json"
-MANIFEST = PUB / "manifest.json"
+MANIFEST = PUB / "MANIFEST.json"
 
 
 def sha256(path):
@@ -139,36 +139,27 @@ def main(argv=None):
                          % sorted(set(policy.model_names) ^ set(names)))
     print("fusion: %s fingerprint=%s" % (fusion_doc.get("method"), policy.fingerprint))
 
-    # ── 更新 manifest ──
-    manifest = {}
-    if MANIFEST.is_file():
-        with MANIFEST.open("r", encoding="utf-8") as handle:
-            manifest = json.load(handle)
-    manifest.setdefault("schema", "published-model-manifest-v1")
-    manifest["published_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    manifest.setdefault("model", {}).update({
-        "file": MODEL_OUT.name,
-        "bytes": MODEL_OUT.stat().st_size,
-        "sha256": sha256(MODEL_OUT),
-        "schema": bundle.get("schema_version"),
-        "model_count": len(names),
-        "deployable": bundle.get("deployable"),
-        "implementation_revision": revision,
-        "source": str(src),
-        "republished_with": "tools/publish_bundle.py（仅改写 revision 与指纹，权重不动）",
-    })
-    manifest.setdefault("fusion", {}).update({
-        "file": FUSION_OUT.name,
-        "bytes": FUSION_OUT.stat().st_size,
-        "sha256": sha256(FUSION_OUT),
-        "schema": fusion_doc.get("schema"),
-        "method": fusion_doc.get("method"),
-        "model_count": len(policy.model_names),
-        "top_models": list(policy.top_models),
-        "blend": policy.blend,
-        "threshold": policy.threshold,
-        "fingerprint": policy.fingerprint,
-    })
+    # ── 更新 manifest：只改本次替换文件的条目，保留其余 477 项 ──
+    if not MANIFEST.is_file():
+        raise SystemExit("[X] published manifest missing: %s" % MANIFEST)
+    with MANIFEST.open("r", encoding="utf-8") as handle:
+        manifest = json.load(handle)
+    files = manifest.setdefault("files", {})
+    files[MODEL_OUT.name] = {
+        "bytes": MODEL_OUT.stat().st_size, "sha256": sha256(MODEL_OUT)}
+    if fusion_changed:
+        files[FUSION_OUT.name] = {
+            "bytes": FUSION_OUT.stat().st_size, "sha256": sha256(FUSION_OUT)}
+        manifest["fusion"] = {
+            "method": fusion_doc.get("method"),
+            "model_count": len(policy.model_names),
+            "top_models": list(policy.top_models),
+            "blend": policy.blend,
+            "threshold": policy.threshold,
+            "target_fpr": fusion_doc.get("target_fpr"),
+            "selection_role": fusion_doc.get("selection_role"),
+        }
+    manifest["created"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     with MANIFEST.open("w", encoding="utf-8") as handle:
         json.dump(manifest, handle, ensure_ascii=False, indent=2)
         handle.write("\n")
@@ -179,7 +170,7 @@ def main(argv=None):
     print("  1) 两文件已就位（fusion %s） → 容器内 POST /reload-model 不传 model_path"
           % ("本次已替换" if fusion_changed else "未替换：纯代码改动不需要换 fusion"))
     print("  2) 校验日志出现 [fusion] loaded，/health 的 model_path="
-          "/app/published_model/trained_models_runtime.pkl")
+          "/app/published_model/trained_models_runtime_mg.pkl")
     print("  3) 若镜像尚未构建：必须用与本次签发完全相同的源码构建，"
           "否则容器仍会报 revision mismatch")
     return 0
