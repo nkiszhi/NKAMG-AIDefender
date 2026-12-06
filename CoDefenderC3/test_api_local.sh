@@ -141,7 +141,7 @@ def update_signatures(api, args, emit):
         job = api.call("GET", JOB + job_id, timeout=min(api.timeout, remaining))
         require(job.get("job_id") == job_id, "日更任务 ID 不匹配")
         status = job.get("status")
-        if status not in ("queued", "running"):
+        if status not in ("queued", "running", "cancelling"):
             require(status in ("published", "no_changes"),
                     f"job_id={job_id} status={status}: {job.get('error', '未收到成功终态')}")
             return f"job_id={job_id} status={status} counts={json.dumps(job.get('counts', {}), ensure_ascii=False)}"
@@ -226,6 +226,8 @@ def run_tests(args, emit):
         "POST", "/update-signatures", 415, "multipart/form-data required"))
     check("GET /update-signatures/jobs/{job_id} (无效任务)", lambda: rejected(
         "GET", JOB + NO_JOB, 404, "signature update job not found"))
+    check("POST /update-signatures/jobs/{job_id}/cancel (无效任务)", lambda: rejected(
+        "POST", JOB + NO_JOB + "/cancel", 404, "signature update job not found"))
     check("POST /predict-single (非法 PE)", lambda: require("detail" in api.call(
         "POST", "/predict-single", 400, file=("invalid.bin", b"not a PE")), "缺少错误详情"))
 

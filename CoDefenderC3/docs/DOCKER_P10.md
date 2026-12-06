@@ -127,13 +127,13 @@ mkdir -p /app/_tools/smda-5.0.2
 cp -a <训练环境的 smda 5.0.2 runtime 目录>/. /app/_tools/smda-5.0.2/
 
 # 2) MalGraph 权重与词表
-mkdir -p /app/p10/malgraph
-cp best_checkpoint.pt /app/p10/malgraph/
-cp train_external_function_name_vocab.jsonl /app/p10/malgraph/
+mkdir -p /app/published_model/malgraph
+cp best_checkpoint.pt /app/published_model/malgraph/
+cp train_external_function_name_vocab.jsonl /app/published_model/malgraph/
 
 # 3) 33 模型 bundle 与融合策略（必须成对放置：融合策略在 bundle 同目录自动加载）
-cp trained_models_runtime_mg.pkl /app/p10/
-cp fusion_policy_mg.json        /app/p10/fusion_policy.json
+cp trained_models_runtime_mg.pkl /app/published_model/
+cp fusion_policy_mg.json        /app/published_model/fusion_policy.json
 ```
 
 **解释器 ABI**：固定的 SMDA 运行时里的 `lief` 是 CPython 3.11 的二进制扩展，

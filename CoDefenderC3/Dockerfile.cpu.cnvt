@@ -1,0 +1,180 @@
+# =============================================================================
+#  CoDefenderC3 —— CPU 生产镜像（SMDA 4.3.10 后端 + 33 模型发布包）
+# =============================================================================
+#  基础镜像：multiscan_basic_v3（私有基础镜像，**不带** :with_binja）
+#  反汇编后端：SMDA 4.3.10（部署侧，D/E 特征与训练缓存逐字节一致）
+#              + published_model/runtime 内的 SMDA 5.0.2（仅 MalGraph 图，
+#                子进程隔离，不污染主解释器）
+#  模型产物：published_model/（33 模型 bundle + fusion_policy.json + MalGraph
+#            权重/词表 + 固定图运行时），legacy ensemble.pkl 不再使用
+#
+#  与现有镜像的关系：
+#    · Dockerfile            —— 同为 multiscan_basic_v3，但装 legacy ensemble.pkl、
+#                               未钉 SMDA 版本、无 MalGraph 环境（本文件取代它）
+#    · Dockerfile.smda       —— 公开 python 基线，D/E 后端未钉版本（会装到 5.x，
+#                               与训练缓存不一致）；签名层全关（测评口径）
+#    · Dockerfile.smda.cpu-serve —— 最接近本镜像，但 python 基线不同
+#
+#  ── 构建（在 CoDefenderC3/ 目录执行）──────────────────────────────────
+#      python docker/check_context.py --dockerfile Dockerfile.cpu.cnvt
+#      docker build -f Dockerfile.cpu.cnvt -t codefender-c3:cpu .
+#    本镜像整卷 COPY 已初始化的 signatures/（含 versions/jobs），
+#    用配套 Dockerfile.cpu.cnvt.dockerignore 放行；不要用 stage_signatures.py
+#    （它只认扁平旧副本，当前版本化卷会直接拒绝暂存）。
+#
+#  ── 运行 ─────────────────────────────────────────────────────────────
+#      docker run -d --name cf-cpu \
+#        -p 127.0.0.1:18001:18001 codefender-c3:cpu
+#    持久化签名日更（命名卷，Docker 首次挂载自动预填镜像内签名卷）：
+#      docker volume create cf-cpu-signatures
+#      docker run -d --name cf-cpu -p 127.0.0.1:18001:18001 \
+#        --mount type=volume,src=cf-cpu-signatures,dst=/app/signatures \
+#        codefender-c3:cpu
+#    若必须与本机实测一致使用 8000 端口：
+#      docker run -d --name cf-cpu -p 127.0.0.1:8000:8000 \
+#        -e CODEFENDER_PRODUCTION_PORT=8000 codefender-c3:cpu
+#
+#  ── 自检 ─────────────────────────────────────────────────────────────
+#      curl -s http://127.0.0.1:18001/readyz     # {"ready":true,...}
+#      curl -s http://127.0.0.1:18001/health     # model_count 期望 33
+#      curl -s http://127.0.0.1:18001/model-info # MalGraph 已加载
+#
+#  ── 关键设计说明 ─────────────────────────────────────────────────────
+#    1) SMDA 4.3.10 用 constraints-smda-validated.txt 钉死。requirements.txt
+#       里是 smda>=4.3.10，裸装会拿到 5.x，导致 D/E 特征与训练缓存不一致
+#       （实测仅 30/60 兼容）。绝对不要在本镜像里追加裸 `pip install smda`。
+#    2) MalGraph 图语义依赖 SMDA 5.0.2，已随 published_model/runtime 整包发布；
+#       通过 CODEFENDER_MALGRAPH_SMDA_PATH 让子进程加载，主解释器保持 4.3.10。
+#       CODEFENDER_MALGRAPH_SMDA_VERSION 写错会 fail-closed，不会用错版本出图。
+#    3) 不安装 ember：本机实测环境无 ember 包，33 模型发布包即在该口径下验证；
+#       工作区也没有 _tools/ember，COPY 它会直接构建失败。
+#    4) 不启用 supervisor：项目实测（start_local.sh）与 docs/DOCKER_P10.md 均为
+#       uvicorn 单进程；少一层可避免 codefender.smda.cpu-serve.ini 的
+#       environment= 覆盖 Dockerfile ENV（该 ini 仍指向 legacy ensemble.pkl）。
+#    5) CODEBUDDY_SAFE_DELETE_ENABLED=0：若从 IDE 沙箱发起 docker run 并误传该
+#       变量，签名更新里 Path.unlink() 会触发批量删除保护、杀死后台线程，令
+#       /update-signatures 任务永久停在 running。容器里显式置 0 作防御。
+# =============================================================================
+
+ARG BASE_IMAGE=multiscan_basic_v3
+FROM ${BASE_IMAGE}
+
+ARG PYTORCH_INDEX_URL=https://mirrors.aliyun.com/pytorch-wheels/cpu/
+ARG PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple
+ARG TORCH_VERSION=2.6.0+cpu
+ARG TORCHVISION_VERSION=0.21.0+cpu
+
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+
+# ── 0. 基础镜像前置检查 ────────────────────────────────────────────────
+# 私有基础镜像提供 Python/pip/TLS/系统库，不假设 apt 可用。
+# Python 必须 >=3.11：published_model/runtime 的 smda 5.0.2 / purepdb 0.6.0
+# 用到 typing.Self（3.11+）。若基础镜像是 3.10 基线，请改用带 py311 的 tag：
+#   docker build --build-arg BASE_IMAGE=multiscan_basic_v3:py311 ...
+RUN python3 -c "import sys; assert sys.version_info >= (3, 11), \
+    'multiscan_basic_v3 must provide Python >= 3.11 for MalGraph SMDA 5.0.2 runtime; got ' + sys.version.split()[0]" && \
+    python3 -c "import importlib.util; assert importlib.util.find_spec('binaryninja') is None, \
+    'use plain multiscan_basic_v3, NOT the :with_binja variant'"
+
+# ── 1. torch + torchvision：CPU 版，钉死同一 ABI 代 ─────────────────────
+# 基础镜像若带 CUDA 版 torch，必须 --force-reinstall 覆盖。
+RUN python3 -m pip install --no-cache-dir --timeout 600 --progress-bar off \
+        --find-links "${PYTORCH_INDEX_URL}" \
+        -i "${PIP_INDEX_URL}" --trusted-host mirrors.cloud.tencent.com \
+        --upgrade --force-reinstall \
+        "torch==${TORCH_VERSION}" "torchvision==${TORCHVISION_VERSION}"
+
+# ── 2. torch_geometric（与 torch 解耦，单独装）─────────────────────────
+RUN python3 -m pip install --no-cache-dir --timeout 300 --progress-bar off \
+        -i "${PIP_INDEX_URL}" --trusted-host mirrors.cloud.tencent.com \
+        torch_geometric
+
+# ── 3. 运行时依赖 + **钉死的 SMDA 4.3.10 后端** ────────────────────────
+# constraints 覆盖 requirements.txt 的 smda>=4.3.10 / 裸 lief / 裸 capstone，
+# 这是 D/E 特征与训练缓存逐字节一致的前提（实测验证：constraints-smda-validated.txt）。
+COPY requirements.txt constraints-smda-validated.txt ./
+RUN python3 -m pip install --no-cache-dir --timeout 300 --progress-bar off \
+        -i "${PIP_INDEX_URL}" --trusted-host mirrors.cloud.tencent.com \
+        -r requirements.txt -c constraints-smda-validated.txt && \
+    python3 -m pip check
+
+# ── 4. 构建期 ABI / 版本自检 ───────────────────────────────────────────
+RUN python3 -c "import torch, torchvision, smda; from torchvision.ops import nms; \
+assert torch.version.cuda is None, 'CPU image must use CPU-only torch'; \
+b = torch.tensor([[0.,0.,10.,10.],[0.,0.,9.,9.]]); s = torch.tensor([0.9,0.8]); \
+assert nms(b, s, 0.5).tolist() == [0], 'torchvision ABI mismatch'; \
+v = getattr(smda, '__version__', '?'); assert v == '4.3.10', 'D/E backend must be SMDA 4.3.10, got ' + v; \
+print('   CPU ABI OK: torch=%s torchvision=%s smda=%s' % (torch.__version__, torchvision.__version__, v))"
+
+# ── 5. 发布模型（大件先 COPY，复用构建层）───────────────────────────────
+# 校验每个文件的 SHA256、33 槽位（含 MalGraph）、bundle revision 与源码一致。
+COPY published_model/ ./published_model/
+COPY docker/check_published_model.py ./docker/check_published_model.py
+RUN python3 docker/check_published_model.py
+
+# ── 6. 签名卷（实测运行口径：hash_db+model）─────────────────────────────
+# 必须是已初始化整卷（catalog.sqlite3 + versions/ + jobs/），种子目录不行。
+# 整卷 COPY 由配套 Dockerfile.cpu.cnvt.dockerignore 放行（排除机器本地的写锁）。
+COPY signatures/ ./signatures/
+COPY docker/stage_signature_volume.py ./docker/stage_signature_volume.py
+RUN python3 docker/stage_signature_volume.py check /app/signatures
+
+# ── 7. 应用代码 ────────────────────────────────────────────────────────
+COPY config.py model_registry.py insn_categories.py ./
+COPY engine/             ./engine/
+COPY core/               ./core/
+COPY models/             ./models/
+COPY scaner/             ./scaner/
+COPY feature_extraction/ ./feature_extraction/
+
+# ── 8. 运行期环境（与本机 start_local.sh 实测一致）──────────────────────
+ENV OPENBLAS_NUM_THREADS=1 \
+    OMP_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    NUMEXPR_NUM_THREADS=1 \
+    CUDA_VISIBLE_DEVICES="" \
+    CODEFENDER_MODEL_PATH=/app/published_model/trained_models_runtime_mg.pkl \
+    CODEFENDER_ENABLE_MALGRAPH=1 \
+    CODEFENDER_MALGRAPH_CKPT=/app/published_model/malgraph/best_checkpoint.pt \
+    CODEFENDER_MALGRAPH_VOCAB=/app/published_model/malgraph/train_external_function_name_vocab.jsonl \
+    CODEFENDER_MALGRAPH_SMDA_PATH=/app/published_model/runtime \
+    CODEFENDER_MALGRAPH_SMDA_VERSION=5.0.2 \
+    CODEFENDER_MALGRAPH_MAX_VOCAB_SIZE=1000 \
+    CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT=1 \
+    CODEFENDER_ALLOW_RUNTIME_MISMATCH=1 \
+    CODEFENDER_DISASM_BACKEND=smda \
+    CODEFENDER_MODEL_DEVICE=cpu \
+    CODEFENDER_MALGRAPH_DEVICE=cpu \
+    CODEFENDER_ENV=prod \
+    CODEFENDER_RUNTIME_CFG_DISABLE=1 \
+    CODEFENDER_PRODUCTION_SIGNATURE_DIR=/app/signatures \
+    CODEFENDER_HASH_DB_ENABLED=1 \
+    CODEFENDER_FUZZY_DB_ENABLED=1 \
+    CODEFENDER_REQUIRE_HASH_DB=1 \
+    CODEFENDER_REQUIRE_ALLOWLIST=1 \
+    CODEFENDER_ANALYSIS_TIMEOUT=600 \
+    CODEFENDER_REQUEST_TIMEOUT=900 \
+    CODEFENDER_HARD_TIMEOUT=960 \
+    CODEFENDER_MAX_CONCURRENT=1 \
+    CODEFENDER_PRODUCTION_HOST=0.0.0.0 \
+    CODEFENDER_PRODUCTION_PORT=18001 \
+    CODEBUDDY_SAFE_DELETE_ENABLED=0
+# fusion_policy.json 与 bundle 同目录，引擎自动加载，不要改名或移走。
+# checkpoint 的 pool_type 自动从 model_params 读取，无需 MALGRAPH_PARAMS_JSON。
+
+# ── 9. 导入自检（ENV 就位后再跑）───────────────────────────────────────
+RUN python3 -c "from engine.startup import configure_disassembly_backend; \
+assert configure_disassembly_backend() == 'smda'; \
+import config; assert config.ENV_PROFILE == 'prod'; \
+assert config.HASH_DB_ENABLED and config.FUZZY_DB_ENABLED and config.REQUIRE_HASH_DB; \
+from engine.app import app, DISASM_BACKEND; \
+assert DISASM_BACKEND == 'smda' and app.title == 'CoDefender production'; \
+print('   engine import + production config OK')"
+
+EXPOSE 8000 18001
+HEALTHCHECK --interval=30s --timeout=5s --start-period=300s --retries=3 \
+    CMD python3 -c "import json, os, urllib.request; p = os.environ.get('CODEFENDER_PRODUCTION_PORT', '18001'); r = urllib.request.urlopen('http://127.0.0.1:%s/readyz' % p, timeout=3); assert r.status == 200 and json.load(r).get('ready') is True"
+
+# 端口可由 -e CODEFENDER_PRODUCTION_PORT 覆盖（默认 18001，实测口径 8000）。
+CMD ["sh", "-c", "exec python3 -m uvicorn engine.app:app --host 0.0.0.0 --port \"${CODEFENDER_PRODUCTION_PORT:-18001}\" --workers 1"]

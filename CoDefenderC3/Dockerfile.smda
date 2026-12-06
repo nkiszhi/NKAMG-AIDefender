@@ -85,13 +85,9 @@ _b = torch.tensor([[0., 0., 10., 10.], [0., 0., 9., 9.]]); _s = torch.tensor([0.
 print('   torchvision::nms OK ->', nms(_b, _s, 0.5).tolist())" && \
     python3 -c "import smda; print('   smda', getattr(smda, '__version__', 'ok'))"
 
-# ── 5. 集成模型（~736MB，放代码之前，改代码不重做模型层）────────────────
-COPY ensemble.pkl ./ensemble.pkl
-
-# ── 5b. p10 训练产物（2026-11-27；非默认模型）────────────────────────
-# trained_models.pkl 是 retrain bundle（含 input_contract / decision_candidate），
-# 供训练/验证/对照使用；服务默认仍加载 /app/ensemble.pkl。
-COPY p10/ ./p10/
+# ── 5. 已发布模型单元（33 模型 retrain bundle + 融合规则 + MalGraph）────
+# 唯一受支持的部署产物；legacy ensemble.pkl / p10/ 已弃用且工作区不存在。
+COPY published_model/ ./published_model/
 
 # ── MalGraph：固定的 SMDA 5.0.2 运行时 ────────────────────────────────
 # 2026-12 的 MalGraph 重训用的是 SMDA 5.0.2 的图语义（去重后的 FCG 边、
@@ -128,11 +124,11 @@ ENV OPENBLAS_NUM_THREADS=1 \
     OMP_NUM_THREADS=1 \
     MKL_NUM_THREADS=1 \
     NUMEXPR_NUM_THREADS=1 \
-    CODEFENDER_MODEL_PATH=/app/p10/trained_models_runtime_mg.pkl \
-    CODEFENDER_MALGRAPH_SMDA_PATH=/app/_tools/smda-5.0.2 \
+    CODEFENDER_MODEL_PATH=/app/published_model/trained_models_runtime_mg.pkl \
+    CODEFENDER_MALGRAPH_SMDA_PATH=/app/published_model/runtime \
     CODEFENDER_MALGRAPH_SMDA_VERSION=5.0.2 \
-    CODEFENDER_MALGRAPH_CKPT=/app/p10/malgraph/best_checkpoint.pt \
-    CODEFENDER_MALGRAPH_VOCAB=/app/p10/malgraph/train_external_function_name_vocab.jsonl \
+    CODEFENDER_MALGRAPH_CKPT=/app/published_model/malgraph/best_checkpoint.pt \
+    CODEFENDER_MALGRAPH_VOCAB=/app/published_model/malgraph/train_external_function_name_vocab.jsonl \
     CODEFENDER_MALGRAPH_PARAMS_JSON='{"gnn_type":"graphsage","pool_type":"global_mean_pool","acfg_init_dims":11,"cfg_filters":"64-64","fcg_filters":"64-64","number_classes":1,"dropout_rate":0.2,"ablation_models":"none"}' \
     CODEFENDER_MALGRAPH_MAX_VOCAB_SIZE=1000 \
     CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT=1 \

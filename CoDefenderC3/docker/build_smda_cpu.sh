@@ -43,7 +43,7 @@ if [[ -z "$PY" ]]; then
     exit 2
 fi
 
-for artifact in trained_models_runtime.pkl fusion_policy.json manifest.json; do
+for artifact in trained_models_runtime_mg.pkl fusion_policy.json MANIFEST.json malgraph/best_checkpoint.pt malgraph/train_external_function_name_vocab.jsonl; do
     if [[ ! -s "published_model/$artifact" ]]; then
         echo "[build-smda-cpu] Missing or empty published_model/$artifact." >&2
         exit 2

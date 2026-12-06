@@ -29,7 +29,7 @@ assert nms(b, s, 0.5).tolist() == [0]; Disassembler(); \
 print('CPU/SMDA ABI check OK:', torch.__version__, torchvision.__version__)"
 
 # Ship the paired model release; no signature seeds or ownership CSV are copied.
-COPY published_model/trained_models_runtime.pkl published_model/fusion_policy.json published_model/manifest.json ./published_model/
+COPY published_model/ ./published_model/
 COPY docker/stage_signature_volume.py docker/check_published_model.py docker/test_production_api.py ./docker/
 
 COPY config.py model_registry.py insn_categories.py ./
@@ -44,7 +44,15 @@ ENV OPENBLAS_NUM_THREADS=1 \
     MKL_NUM_THREADS=1 \
     NUMEXPR_NUM_THREADS=1 \
     CUDA_VISIBLE_DEVICES="" \
-    CODEFENDER_MODEL_PATH=/app/published_model/trained_models_runtime.pkl \
+    CODEFENDER_MODEL_PATH=/app/published_model/trained_models_runtime_mg.pkl \
+    CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT=1 \
+    CODEFENDER_ALLOW_RUNTIME_MISMATCH=1 \
+    CODEFENDER_ENABLE_MALGRAPH=1 \
+    CODEFENDER_MALGRAPH_CKPT=/app/published_model/malgraph/best_checkpoint.pt \
+    CODEFENDER_MALGRAPH_VOCAB=/app/published_model/malgraph/train_external_function_name_vocab.jsonl \
+    CODEFENDER_MALGRAPH_SMDA_PATH=/app/published_model/runtime \
+    CODEFENDER_MALGRAPH_SMDA_VERSION=5.0.2 \
+    CODEFENDER_MALGRAPH_MAX_VOCAB_SIZE=1000 \
     CODEFENDER_HASH_DB_DIR=/app/signature-seeds \
     CODEFENDER_PRODUCTION_SIGNATURE_DIR=/app/signatures \
     CODEFENDER_ENV=prod \

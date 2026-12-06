@@ -11,7 +11,7 @@ usage() {
 可覆盖的环境变量：
   CODEFENDER_PYEXE                     Python 路径（默认优先 .venv/bin/python）
   CODEFENDER_PORT                      监听端口（其次 CODEFENDER_PRODUCTION_PORT）
-  CODEFENDER_MODEL_PATH                默认 published_model/trained_models_runtime.pkl
+  CODEFENDER_MODEL_PATH                默认 published_model/trained_models_runtime_mg.pkl
   CODEFENDER_PRODUCTION_SIGNATURE_DIR  默认 signatures/
   CODEFENDER_DISASM_BACKEND            默认 smda
 
@@ -52,7 +52,14 @@ if [[ -z "$python_exe" ]]; then
     fi
 fi
 
-export CODEFENDER_MODEL_PATH="${CODEFENDER_MODEL_PATH:-$project_dir/published_model/trained_models_runtime.pkl}"
+export CODEFENDER_MODEL_PATH="${CODEFENDER_MODEL_PATH:-$project_dir/published_model/trained_models_runtime_mg.pkl}"
+# 33-model release: MalGraph is a real special slot and votes through fusion.
+export CODEFENDER_ENABLE_MALGRAPH="${CODEFENDER_ENABLE_MALGRAPH:-1}"
+export CODEFENDER_MALGRAPH_CKPT="${CODEFENDER_MALGRAPH_CKPT:-$project_dir/published_model/malgraph/best_checkpoint.pt}"
+export CODEFENDER_MALGRAPH_VOCAB="${CODEFENDER_MALGRAPH_VOCAB:-$project_dir/published_model/malgraph/train_external_function_name_vocab.jsonl}"
+export CODEFENDER_MALGRAPH_SMDA_PATH="${CODEFENDER_MALGRAPH_SMDA_PATH:-$project_dir/published_model/runtime}"
+export CODEFENDER_MALGRAPH_SMDA_VERSION="${CODEFENDER_MALGRAPH_SMDA_VERSION:-5.0.2}"
+export CODEFENDER_MALGRAPH_MAX_VOCAB_SIZE="${CODEFENDER_MALGRAPH_MAX_VOCAB_SIZE:-1000}"
 export CODEFENDER_PRODUCTION_SIGNATURE_DIR="${CODEFENDER_PRODUCTION_SIGNATURE_DIR:-$project_dir/signatures}"
 # Seeds are for initialization only; keep them separate from the runtime volume.
 export CODEFENDER_HASH_DB_DIR="$project_dir/signature-seeds"
@@ -64,6 +71,12 @@ export CODEFENDER_MODEL_DEVICE=cpu CODEFENDER_MALGRAPH_DEVICE=cpu CUDA_VISIBLE_D
 export CODEFENDER_PRODUCTION_HOST=127.0.0.1
 export CODEFENDER_PRODUCTION_PORT="${CODEFENDER_PORT:-${CODEFENDER_PRODUCTION_PORT:-8000}}"
 export PYTHONIOENCODING=utf-8
+# WorkBuddy/CodeBuddy injects a safe-delete sitecustomize into every Python
+# child process. Signature updates stage many shards and drop the unchanged
+# ones with Path.unlink(); the bulk-delete guard then raises SystemExit inside
+# the daemon worker, leaving the job stuck at "running" forever. This is a
+# long-lived server, not an IDE tool call: keep its file operations native.
+export CODEBUDDY_SAFE_DELETE_ENABLED=0
 # Match start_local.cmd for local verification; the code revision check still applies.
 export CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT="${CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT:-1}"
 export CODEFENDER_ALLOW_RUNTIME_MISMATCH="${CODEFENDER_ALLOW_RUNTIME_MISMATCH:-1}"

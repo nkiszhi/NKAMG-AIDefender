@@ -12,9 +12,13 @@ docker/*
 !docker/test_production_api.py
 !published_model
 published_model/*
-!published_model/trained_models_runtime.pkl
+!published_model/trained_models_runtime_mg.pkl
 !published_model/fusion_policy.json
-!published_model/manifest.json
+!published_model/MANIFEST.json
+!published_model/malgraph
+!published_model/malgraph/best_checkpoint.pt
+!published_model/malgraph/train_external_function_name_vocab.jsonl
+!published_model/runtime
 !engine
 !core
 !models

@@ -80,7 +80,7 @@ def validate_volume(root, scanner=None):
         if row is None:
             raise ValueError("signature catalog has no active versions")
         conn.execute("SELECT job_id,digest,status,result FROM jobs LIMIT 0")
-        if conn.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running') LIMIT 1").fetchone():
+        if conn.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running','cancelling') LIMIT 1").fetchone():
             raise ValueError("snapshot contains pending signature jobs; let them finish before stopping the writer")
     for index, (kind, generation) in enumerate(zip("bwbw", row)):
         if generation is None and index >= 2:

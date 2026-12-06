@@ -1,0 +1,47 @@
+# Dockerfile.cpu.cnvt build context: only the exact COPY inputs of Dockerfile.cpu.cnvt.
+*
+
+!requirements.txt
+!constraints-smda-validated.txt
+!config.py
+!model_registry.py
+!insn_categories.py
+!docker
+docker/*
+!docker/check_published_model.py
+!docker/stage_signature_volume.py
+
+!published_model
+published_model/*
+!published_model/trained_models_runtime_mg.pkl
+!published_model/fusion_policy.json
+!published_model/MANIFEST.json
+!published_model/malgraph
+!published_model/malgraph/best_checkpoint.pt
+!published_model/malgraph/train_external_function_name_vocab.jsonl
+!published_model/runtime
+
+!engine
+!core
+!models
+!scaner
+!feature_extraction
+
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/.git
+models/MalGraph_2022/**/features.jsonl
+models/MalGraph_2022/**/bad_files.txt
+models/MalGraph_2022/1_exec_model.py
+models/MalGraph_2022/build_malgraph_cache_fast.py
+models/MalGraph_2022/dataset.py
+models/MalGraph_2022/train_external_function_name_vocab.py
+engine/status.py
+scaner/build_md5_db.py
+
+# Keep the whole initialized production signature volume, archived jobs included.
+# The writer lock is machine-local and must not travel with the image.
+!signatures
+!signatures/**
+signatures/.writer.lock

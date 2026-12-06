@@ -150,10 +150,9 @@ else
   bad "/health" "HTTP $HTTP_CODE status=$HEALTH_V"
 fi
 
-# 判据提示：容器内 env=prod；model_path 为 legacy 档 /app/ensemble.pkl
-# 或 bundle 发布档 /app/published_model/trained_models_runtime.pkl
+# 判据提示：容器内 env=prod；当前唯一受支持档位为 33 模型发布包
 case "$MODEL_PATH_V" in
-  /app/ensemble.pkl|/app/published_model/trained_models_runtime.pkl|"") ;;
+  /app/ensemble.pkl|/app/published_model/trained_models_runtime.pkl|/app/published_model/trained_models_runtime_mg.pkl|"") ;;
   *) printf '  [note] model_path=%s 不在已知容器档位 → 可能是宿主 dev 实例\n' "$MODEL_PATH_V" ;;
 esac
 

@@ -46,14 +46,14 @@ Python 优先使用项目的 `.venv`，其次使用当前环境的 `python`，�
 
 ### 更新签名库
 
-生产与 Web 兼容入口的签名上传和任务查询不需要 Token；开发入口仍不提供这两个接口。按正常流程启动服务后，可在 Swagger UI 选择 ZIP，或从本机运行下列命令（示例为 Linux 本地默认端口）。上传仍要求已初始化的签名卷和符合[签名 ZIP 格式](docs/README.md#生产签名日更)的包。
+生产与 Web 兼容入口的签名上传、任务查询和取消不需要 Token；开发入口不提供这些接口。按正常流程启动服务后，可在 Swagger UI 选择 ZIP，或从本机运行下列命令（示例为 Linux 本地默认端口）。上传仍要求已初始化的签名卷和符合[签名 ZIP 格式](docs/README.md#生产签名日更)的包。
 
 ```bash
 curl -sS -F 'file=@daily.zip' http://127.0.0.1:8000/update-signatures
 curl -sS http://127.0.0.1:8000/update-signatures/jobs/替换为job_id
 ```
 
-HTTP 202 只表示任务已受理；查询返回的 `job_id`，直到 `published`（已发布）或 `no_changes`（无变更）。**能访问上传路由的客户端就能修改黑白名单。** 生产部署不要把这两个路由暴露到公网，请在反向代理或网络层限制访问。
+HTTP 202 只表示任务已受理；查询返回的 `job_id`，直到 `published`（已发布）、`no_changes`（无变更）、`failed`（失败）或 `cancelled`（已取消）。用 `POST /update-signatures/jobs/{job_id}/cancel` 可取消排队或运行中的任务；若返回 `202 cancelling`，请继续查询直到 `cancelled`。取消不会回滚已发布的签名。**生产部署请在反向代理或网络层限制签名管理路由的访问。**
 
 ### Linux：逐项测试本地生产 API
 
