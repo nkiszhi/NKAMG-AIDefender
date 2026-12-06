@@ -9,7 +9,7 @@
 |---|---|
 | `trained_models_runtime.pkl` | 32 个模型的 state dict + input contract（含 5 个视角的标准化器）+ decision policy |
 | `fusion_policy.json` | `fusion-policy-v1`：32×101 分位节点、top-3 = EmberDNN / SaxeBerlinDNN / MarkovCNN、堆叠器系数、阈值 0.908063 |
-| `trained_models_runtime_mg.pkl` + `fusion_policy_mg.json` | 33 模型版（多一个 MalGraph special 槽位） |
+| `trained_models_runtime.pkl` + `fusion_policy_mg.json` | 33 模型版（多一个 MalGraph special 槽位） |
 | `ensemble.pkl` | 旧版 33 模型生产权重（仅作回退，不参与 p10 判决） |
 
 ## 2. 启动
@@ -72,7 +72,7 @@ python -B -X utf8 CoDefenderC3/train/republish_runtime_bundle.py \
 
 | 文件 | 作用 |
 |---|---|
-| `trained_models_runtime_mg.pkl` | 33 个槽位：32 个 view 模型 + 1 个 `engine: "special"` 的 MalGraph 槽位（携带 checkpoint/词表/参数的引用与摘要） |
+| `trained_models_runtime.pkl` | 33 个槽位：32 个 view 模型 + 1 个 `engine: "special"` 的 MalGraph 槽位（携带 checkpoint/词表/参数的引用与摘要） |
 | `fusion_policy_mg.json` | 33 模型的 `fusion-policy-v1`（分位节点、堆叠器系数、阈值） |
 | `/app/published_model/malgraph/best_checkpoint.pt` | MalGraph 权重（重训产物） |
 | `/app/published_model/malgraph/train_external_function_name_vocab.jsonl` | MalGraph 词表（316,298 条原始名，top-1000 生效） |
