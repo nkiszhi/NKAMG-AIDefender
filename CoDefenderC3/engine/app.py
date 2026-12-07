@@ -30,7 +30,7 @@ import zipfile
 from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime
-from threading import Lock
+from threading import Event, Lock
 from concurrent.futures import ProcessPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -1812,6 +1812,10 @@ async def _run_guarded(operation, *args, **kwargs):
         raise HTTPException(504, detail=str(error)) from error
 
 
+# Retain stream producers until inference truly finishes, even after the
+# reader disconnects. Mirrors engine/dev/streaming.py:67-70 (soft-stop).
+_WEB_STREAM_PRODUCERS = set()
+
 _WARMUP_TASK = None
 
 
@@ -1846,6 +1850,44 @@ async def predict_single(
         await file.close()
 
 
+@app.post('/predict-single-detail')
+async def predict_single_detail(
+    file: UploadFile = File(...),
+    include_de: bool = Query(default=DEFAULT_INCLUDE_DE),
+) -> Dict[str, Any]:
+    """Development /predict-single contract on the Web listener.
+
+    Pure model path (no signature precheck) + dev result formatter + dev
+    projection. Keeps PerModelScores/Score/Status/DriftEvidence/ModelStats;
+    drops only PerModelPreds, PerModelDetails and ModelStats.AggregatedModels.
+    Mirrors create_app(development=True) in engine/contract_app.py:88-107.
+    """
+    from engine.contract_pipeline import scan_upload
+    from engine.dev.projection import project_single as project_development_single
+    from engine.dev.result_formatter import format_scan_result as development_formatter
+
+    try:
+        if not file.filename:
+            raise HTTPException(400, detail='empty filename')
+        if _SCAN_RUNTIME.active >= _SCAN_RUNTIME.concurrency:
+            raise HTTPException(429, detail='model service is busy; retry later',
+                                headers={'Retry-After': '3'})
+        content = await file.read(MAX_UPLOAD_BYTES + 1)
+        if not content:
+            raise HTTPException(400, detail='empty file content')
+        if len(content) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, detail='file too large')
+        result = await _run_guarded(
+            scan_upload, sys.modules[__name__], content, file.filename,
+            include_de, development_formatter, precheck='none',
+        )
+        return project_development_single(result)
+    except ValueError as error:
+        raise HTTPException(400, detail=str(error)) from error
+    finally:
+        await file.close()
+
+
 @app.post('/predict-stream')
 async def predict_stream(file: UploadFile = File(...), include_de: bool = Query(default=DEFAULT_INCLUDE_DE)):
     if _SCAN_RUNTIME.active >= _SCAN_RUNTIME.concurrency:
@@ -1857,25 +1899,35 @@ async def predict_stream(file: UploadFile = File(...), include_de: bool = Query(
             raise HTTPException(400, detail='empty file')
         if len(content) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, detail='file too large')
+        filename = file.filename
     finally:
         await file.close()
     loop = asyncio.get_running_loop()
     events = asyncio.Queue()
+    disconnected = Event()
+
+    def enqueue(event):
+        if not disconnected.is_set():
+            events.put_nowait(event)
 
     def progress(payload):
-        loop.call_soon_threadsafe(events.put_nowait, {'event': 'progress', 'data': payload})
+        if not disconnected.is_set():
+            loop.call_soon_threadsafe(enqueue, {'event': 'progress', 'data': payload})
 
     async def produce():
         try:
-            result = await _run_guarded(_scan_uploaded_sync, content, file.filename, include_de, progress)
-            await events.put({'event': 'result', 'data': result})
+            result = await _run_guarded(_scan_uploaded_sync, content, filename, include_de, progress)
+            enqueue({'event': 'result', 'data': result})
         except Exception as error:
-            await events.put({'event': 'error', 'detail': str(getattr(error, 'detail', error))})
+            enqueue({'event': 'error', 'detail': str(getattr(error, 'detail', error))})
 
     async def stream():
-        # The runtime reserves the slot before starting the real operation.
-        # Disconnecting the reader must not release it while inference still runs.
+        # Soft stop: keep producer alive until inference truly ends, even if
+        # the reader disconnects. ScanRuntime's shielded job releases the slot
+        # only when it finishes; cancelling the reader must not cancel that job.
         producer = asyncio.create_task(produce())
+        _WEB_STREAM_PRODUCERS.add(producer)
+        producer.add_done_callback(_WEB_STREAM_PRODUCERS.discard)
         try:
             while True:
                 try:
@@ -1887,11 +1939,10 @@ async def predict_stream(file: UploadFile = File(...), include_de: bool = Query(
                 if event['event'] in ('result', 'error'):
                     break
         finally:
-            if not producer.done():
-                producer.cancel()
-            await asyncio.gather(producer, return_exceptions=True)
+            disconnected.set()
 
-    return StreamingResponse(stream(), media_type='application/x-ndjson', headers={'X-Accel-Buffering': 'no'})
+    return StreamingResponse(stream(), media_type='application/x-ndjson',
+                             headers={'X-Accel-Buffering': 'no', 'Cache-Control': 'no-cache'})
 
 
 def _directory_in_thread(directory, recursive, include_de):
@@ -1919,6 +1970,7 @@ async def predict_directory(
 # exposes the test_lm projection on a different listener, never on Web's port.
 web_app = app
 web_app.state.inference_core = sys.modules[__name__]
+web_app.state.web_stream_producers = _WEB_STREAM_PRODUCERS
 from engine.contract_app import create_app
 from engine.signature_routes import register_signature_routes
 from engine import signature_runtime
