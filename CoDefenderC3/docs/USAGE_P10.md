@@ -43,14 +43,20 @@ curl -s -F "file=@/path/sample.exe" \
 ## 4. 判决与阈值
 
 - 融合分 `fused = 0.5 × stack(33 个分位特征) + 0.5 × mean(top-3 分位特征)`。
-- **生产判决是 `fused > 0.4`**（bundle 内 decision policy，calibrator = identity）；
-  `fusion_policy.json` 的 0.901152 只在 `FusionPolicy.decide()` 用。
-- **换阈值（推荐，不改权重/融合/校准）**：设 `CODEFENDER_DECISION_THRESHOLD`，或用 `fusion_tiers/` 里的档位文件。
-  test（41,504 行）实测：0.4 → FP 4,677 / recall 91.54%；0.749737（2%）→ FP 859 / recall 70.91%；
-  0.811509（1%）→ FP 395 / recall 59.60%；0.901152（0.1%）→ FP 58 / recall 24.35%。
+- **生产判决是 `fused > 0.805653`**（bundle 内 `decision_policy.threshold`，`strict_gt`，calibrator = identity）。
+  `fusion_policy.json` 的 0.901152 只在 `FusionPolicy.decide()` 用，**生产不用**；
+  `fusion_tiers/` 的档位文件与 `fusion_policy.json` 只差 threshold，**在生产同样无效**。
+- **换工作点（不改权重/融合/校准）**：设 `CODEFENDER_DECISION_THRESHOLD`。
+  test（41,504 行，融合分 AUC 0.9320）实测：
+  0.4 → FP 4,677 / FPR 22.4% / recall 91.5%；
+  **0.805653 → FP 418 / FPR 2.00% / recall 60.9% / precision 96.8%（当前默认）**；
+  0.850189 → FP 209 / FPR 1.00% / recall 48.7%；0.901152 → FP 58 / FPR 0.28% / recall 24.4%。
+  （calibration 上按目标 FPR 拟合的档位在 test 上普遍超标 1.9–2.8×，选档请按实测 FPR。）
 - **重新拟合阈值**：用 calibration 分数重选（`train/fusion_lab.py` / `train/export_fusion_policy.py --target-fpr`），
   不要把旧阈值直接套到别的权重上。
-- 缺任一模型时，`DecisionPolicy` 回退为加权平均并标 `fusion_applied=false`，不会用残缺输入做融合。
+- **缺模型时**：当前 bundle 是 `missing_model_policy = require_all`，缺任一模型该样本即"不可判"
+  （`DecisionUnavailable` → HTTP 500）。因此 **fast 通道（`include_de=false`）当前不可用**；
+  `renormalize` 才会回退为加权平均并标 `fusion_applied=false`（本文旧版描述与 bundle 不一致，待决策）。
 
 ## 5. 替换权重
 

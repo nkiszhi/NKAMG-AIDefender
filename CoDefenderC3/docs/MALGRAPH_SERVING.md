@@ -55,7 +55,7 @@ extracts it with `ast`) and fails as soon as the two drift apart.
 
 `engine/app.py` **is** changed since then: `_extract_state_dict` reads the checkpoint's
 `model_state` key and `_load_malgraph_runtime` refuses a partial load, so the bundle
-had to be re-published (`implementation_revision` = `f2599441059347905317cbb3c5e55490aa19db6b8e3f453af26f4efce7b544ba`, main `f7785a2`).  Both
+had to be re-published (`implementation_revision` = `dfaa9c60bb0d3c0a2828c362407839adc0cb336aa30ea1311205a63233d82523`, main `46095c1`).  Both
 helpers are on the freeze list; their intentional revisions are registered in
 `docs/merge_main_test_lm_sources.json`.
 

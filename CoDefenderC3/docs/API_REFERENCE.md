@@ -62,7 +62,7 @@ curl -sS "$BASE/metrics"
 
 `/health` 和 `/model-info` 仅当 MalGraph 模型可用时在顶层增加 `"malgraph": true`；否则省略，不返回 `false`。`model_count` 是实际加载的集成模型数量，不是每个样本实际参与推理的模型数，也不要写死为 `33`。
 
-下面示例里的 `model_path` 取决于部署用的 ini：当前交付镜像（`codefender-c3:smda-p10-main2`）是 `/app/published_model/trained_models_runtime.pkl`；main 分支的 ini 指向 `trained_models_runtime_mg.pkl`。
+下面示例里的 `model_path` 取决于部署用的 ini：当前交付镜像（`codefender-c3:smda-p10-main5`）是 `/app/published_model/trained_models_runtime.pkl`；main 分支的 ini 指向 `trained_models_runtime_mg.pkl`。
 
 **`/health` 示例**
 
