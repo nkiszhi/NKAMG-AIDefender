@@ -37,7 +37,9 @@
     "_expected_dim_for_model": "f38a2b9 consults the bound input contract before inferring a dimension from model layers",
     "_extract_views_for_single_sample": "f38a2b9 lets a bound input contract transform features instead of the legacy per-view builder",
     "_predict_per_model": "f38a2b9 removes the duplicated loop and delegates to prediction_policy._predict_per_model_batch, the single adapter",
-    "_scan_uploaded_sync": "25d5203 takes the signature precheck from the shared production store (black list first, then the SHA-256 allowlist) instead of the in-app _hash_precheck global; no store means no precheck. Feature preparation and model scoring are untouched"
+    "_scan_uploaded_sync": "25d5203 takes the signature precheck from the shared production store (black list first, then the SHA-256 allowlist) instead of the in-app _hash_precheck global; no store means no precheck. Feature preparation and model scoring are untouched",
+    "_extract_state_dict": "accepts the retrain checkpoint's \"model_state\" key and rejects non-tensor entries; the published MalGraph checkpoint stores its 31 tensors there, and the old two-key lookup fell back to the metadata dict, so load_state_dict(strict=False) left the model at its random initialisation and every sample scored ~0.48",
+    "_load_malgraph_runtime": "reads the checkpoint-frozen model_params (notably pool_type), loads with weights_only=False and refuses a partial load instead of silently serving random weights"
   },
   "policy_source": "test_lm engine/dev/app.py: _infer_model_scores, _predict_per_model_batch, _format_model_result",
   "exceptions": [
