@@ -111,12 +111,29 @@ class FeatureContract:
         spec = self._document["views"][name]
         return spec["length"] or sum(int(np.prod(self._document["features"][f]["shape"], dtype=object)) for f in spec["features"])
 
-    def validate_features(self, arrays):
+    def validate_features(self, arrays, names=None):
         if not isinstance(arrays, dict):
             raise ContractError("feature dictionary required")
-        if set(arrays) != set(self._document["features"]):
-            raise ContractError("feature key set mismatch (missing features cannot become zeros)")
-        for fid, spec in self._document["features"].items():
+        document = self._document
+        if names is None:
+            if set(arrays) != set(document["features"]):
+                raise ContractError("feature key set mismatch (missing features cannot become zeros)")
+            needed = set(document["features"])
+        else:
+            # Only the features the requested views consume are required. The fast
+            # channel (include_de=false) extracts no D/E features, so demanding the
+            # whole key set would fail every sample instead of skipping those views.
+            needed = {fid for view in self.select_views(names)
+                      for fid in document["views"][view]["features"]}
+            missing = needed - set(arrays)
+            if missing:
+                raise ContractError("feature key set mismatch (missing features cannot become zeros): "
+                                    + ", ".join(sorted(missing)))
+            unknown = set(arrays) - set(document["features"])
+            if unknown:
+                raise ContractError("unknown feature keys: " + ", ".join(sorted(unknown)))
+        for fid in sorted(needed):
+            spec = document["features"][fid]
             try: arr = np.asarray(arrays[fid])
             except (TypeError, ValueError) as error:
                 raise ContractError("regular feature array required: " + fid) from error
@@ -152,7 +169,7 @@ class FeatureContract:
         return arr
 
     def transform(self, arrays, names=None):
-        self.validate_features(arrays)
+        self.validate_features(arrays, names)
         result = {}
         for name in self.select_views(names):
             spec = self._document["views"][name]
