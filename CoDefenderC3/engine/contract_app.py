@@ -41,14 +41,29 @@ def create_app(core, *, development=False, production=None):
     app.add_exception_handler(Exception, core._global_exception_handler)
     # Replace legacy probes without changing the model-input revision pinned to engine/app.py.
     install_probe_routes(core)
-    # Share probes/admin across listeners; do not expose the full Web stream
-    # on the production boundary (that would leak the fields we just removed).
-    # /update-signatures is deliberately NOT copied: production registers its own
-    # ZIP-based implementation below, and development must not expose it at all.
-    for route in core.web_app.routes:
-        if route.path in {"/livez", "/readyz", "/health", "/metrics", "/model-info",
-                          "/reload-model", "/admin/config"}:
+    # The production listener owns its own /predict-single and /predict-directory
+    # (compact projection) and installs the development /predict-stream below
+    # (pure model, no signature precheck). The probes replaced above and the
+    # remaining Web routes such as /predict-single-detail are copied verbatim so
+    # every endpoint appears in /docs and future Web routes are picked up
+    # without editing this list again.
+    # /update-signatures is deliberately not copied: production registers its
+    # own ZIP-based implementation above.
+    if production:
+        _web_owned = {"/predict-single", "/predict-directory", "/predict-stream",
+                      "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
+        for route in core.web_app.routes:
+            path = getattr(route, "path", "")
+            if path in _web_owned or path.startswith("/update-signatures"):
+                continue
             app.router.routes.append(route)
+    else:
+        # Development registers its own stream below; share only probes/admin
+        # from the Web app to avoid a duplicate /predict-stream registration.
+        for route in core.web_app.routes:
+            if route.path in {"/livez", "/readyz", "/health", "/metrics", "/model-info",
+                              "/reload-model", "/admin/config"}:
+                app.router.routes.append(route)
 
     def precheck_kwargs():
         """Signature precheck runs only against a ready production volume.
@@ -114,8 +129,11 @@ def create_app(core, *, development=False, production=None):
                                          include_de, formatter, **precheck_kwargs())
         return project_development_directory(result) if development else project_directory(result)
 
-    if development:
-        from engine.dev.streaming import register_stream
-        register_stream(app, core, formatter)
+    # /predict-stream is always the development implementation: pure model path
+    # with no signature precheck, incremental per-model progress events and
+    # disconnect-safe producers. On the production listener this replaces the
+    # Web listener's signature-prechecking stream (excluded from the copy).
+    from engine.dev.streaming import register_stream
+    register_stream(app, core, development_formatter)
 
     return app

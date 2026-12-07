@@ -11,6 +11,93 @@ from pathlib import Path
 from engine.production_signatures import EXACT, FUZZY, OWNERS, readonly, shard
 
 
+# SQLite 回收策略：分片以 auto_vacuum=INCREMENTAL 建库（见 build_seed_shard），
+# 删除产生的空闲页落在文件尾，PRAGMA incremental_vacuum 可以在不重写整库的前提下
+# 把它们还给文件系统。没有这一层时，DELETE 只把页标记为空闲并留在文件里，
+# 分片体积只增不减（实测：删除 75% 行后文件字节数不变）。
+INCREMENTAL_VACUUM = 2
+
+
+def auto_vacuum_mode(path):
+    """Return the auto_vacuum mode of a SQLite file (0=NONE, 1=FULL, 2=INCREMENTAL)."""
+    path = Path(path)
+    if not path.is_file():
+        return 0
+    try:
+        with closing(readonly(path)) as conn:
+            return int(conn.execute("PRAGMA auto_vacuum").fetchone()[0])
+    except (OSError, sqlite3.Error):
+        return 0
+
+
+def reclaim_shard(path):
+    """Return the bytes freed by reclaiming free pages in one shard.
+
+    Uses PRAGMA incremental_vacuum, which is a no-op unless the database was
+    created with auto_vacuum=INCREMENTAL. Returns 0 when the shard was not
+    built that way, so callers can stay correct on legacy volumes.
+    """
+    path = Path(path)
+    if not path.is_file():
+        return 0
+    before = path.stat().st_size
+    try:
+        # incremental_vacuum is a pragma that rewrites the file, so it must run
+        # outside a transaction. sqlite3's default isolation_level opens one
+        # implicitly, which makes the pragma a silent no-op.
+        conn = sqlite3.connect(path)
+        try:
+            if int(conn.execute("PRAGMA auto_vacuum").fetchone()[0]) != INCREMENTAL_VACUUM:
+                return 0
+            conn.execute("PRAGMA incremental_vacuum")
+            conn.commit()
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error):
+        return 0
+    return max(0, before - path.stat().st_size)
+
+
+def convert_to_incremental(path):
+    """Rewrite one database so its free pages can be reclaimed later.
+
+    auto_vacuum can only be chosen while a database is empty, so an existing
+    seed database has to be converted with a VACUUM. That costs temporary space
+    roughly equal to the database size, which is why this runs once, while the
+    production volume is being initialized, rather than on every update.
+    """
+    path = Path(path)
+    if not path.is_file():
+        return False
+    if auto_vacuum_mode(path) == INCREMENTAL_VACUUM:
+        return False
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
+        conn.execute("VACUUM")
+    finally:
+        conn.close()
+    if auto_vacuum_mode(path) != INCREMENTAL_VACUUM:
+        raise ValueError("could not enable auto_vacuum=INCREMENTAL on %s" % path)
+    return True
+
+
+def build_seed_shard(path):
+    """Create a shard with auto_vacuum=INCREMENTAL so deletions stay reclaimable.
+
+    auto_vacuum can only be chosen while the database is still empty, so the
+    setting has to be applied here rather than at update time. The pragma must
+    also be set outside a transaction, otherwise SQLite silently ignores it.
+    """
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
+        if int(conn.execute("PRAGMA auto_vacuum").fetchone()[0]) != INCREMENTAL_VACUUM:
+            raise ValueError("auto_vacuum=INCREMENTAL is not available on this SQLite build")
+    finally:
+        conn.close()
+
+
 OWNER_SCHEMA = """
 CREATE TABLE owners(kind TEXT NOT NULL, key NOT NULL, sha BLOB NOT NULL,
                     size INTEGER, name TEXT NOT NULL, sid INTEGER NOT NULL,
@@ -110,12 +197,20 @@ def copy_seed_black(source, dest, csv_path, scanner):
     for family in (EXACT, FUZZY):
         (dest / family).mkdir()
         for sid in range(256):
-            copy_db(shard(source, family, sid), shard(dest, family, sid))
+            target = shard(dest, family, sid)
+            copy_db(shard(source, family, sid), target)
+            # The seed is the only place auto_vacuum can still be chosen, so the
+            # volume's shards are converted here. Every later generation copies
+            # these files and inherits the setting, which is what lets the
+            # updater reclaim deleted pages without an out-of-band VACUUM.
+            convert_to_incremental(target)
     # A representative SHA alone cannot recover shared fuzzy ownership. Load
     # the original seed CSV and verify its exact keys, fuzzy keys and stored
     # representatives against the seed shards before activation.
     owner_path = dest / OWNERS
     exact_path = dest.parent / "seed-sha.sqlite3"
+    # auto_vacuum must be chosen before the first table is created.
+    build_seed_shard(owner_path)
     with write_db(owner_path) as owners, write_db(exact_path) as exact:
         owners.executescript(OWNER_SCHEMA)
         exact.execute("CREATE TABLE hashes(sid INTEGER, sha BLOB, PRIMARY KEY(sid,sha)) WITHOUT ROWID")
@@ -286,6 +381,16 @@ def apply_black(source, dest, batch, scanner, *, check_cancel=None):
             staged.unlink()
     if any(counts.values()):
         link_untouched(source, dest, changed, check_cancel=check_cancel)
+        # Reclaim the pages freed by this batch. Only the shards this batch
+        # actually rewrote can have grown, so untouched shards (hardlinked from
+        # the previous generation) are left alone. This keeps the volume from
+        # growing without ever needing an out-of-band VACUUM pass.
+        for family, sid in sorted(changed):
+            reclaim_shard(shard(dest, family, sid))
+        # The owners database is rewritten whenever fuzzy ownership changes, so
+        # it needs the same treatment as the shards.
+        if write_owners:
+            reclaim_shard(dest / OWNERS)
     return counts
 
 

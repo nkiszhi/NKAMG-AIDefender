@@ -20,7 +20,9 @@ from zipfile import BadZipFile
 
 from engine.production_signatures import Pair, ProductionLookup, WHITE, check_white, readonly
 from engine.signature_bundle import BundleError, BundleTooLarge, MAX_ZIP, inspect_bundle, open_bundle, prepare_operations
-from engine.signature_storage import apply_black, attached, copy_db, copy_seed_black, probe_black, seal, sync_dir, write_db
+from engine.signature_storage import (apply_black, attached, convert_to_incremental, copy_db,
+                                      copy_seed_black, probe_black, reclaim_shard, seal, sync_dir,
+                                      write_db)
 
 
 LOG = logging.getLogger(__name__)
@@ -79,6 +81,9 @@ def initialize_volume(volume, black_seed, white_seed, original_csv, scanner):
         white = versions / "w-seed"
         white.mkdir()
         copy_db(Path(white_seed), white / WHITE)
+        # The allowlist is a single database; give it the same reclaimable
+        # layout as the blacklist shards so removals do not accumulate.
+        convert_to_incremental(white / WHITE)
         check_white(white / WHITE)
         seal(versions)
         with write_db(root / "catalog.new") as conn:
@@ -479,4 +484,7 @@ class SignatureStore:
                     "(SELECT sha FROM delta.ops WHERE lane='white_delete')").rowcount
                 counts["white_added"] = conn.execute("INSERT OR IGNORE INTO allowlist(sha256) "
                     "SELECT sha FROM delta.ops WHERE lane='white_add'").rowcount
+            # The allowlist is a single database, so it is reclaimed here rather
+            # than per shard. Without this the allowlist only ever grows.
+            reclaim_shard(candidate)
         return counts
