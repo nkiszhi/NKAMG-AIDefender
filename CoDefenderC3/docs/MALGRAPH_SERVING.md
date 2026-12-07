@@ -53,18 +53,15 @@ extracts it with `ast`) and fails as soon as the two drift apart.
 | `tests/test_smda_graph_strict.py` | new regression test (edge rule, recursion, environment scope) |
 | `tests/test_merge_contracts.py` | the legacy-overlay test now stubs the strict producer |
 
-`engine/app.py` is **not** changed: `_predict_malgraph_single` is a protected
-main helper, and `engine/app.py` is part of the implementation revision, so
-the p10 bundle stays valid without a re-publish
-(`implementation_revision` = `0855e8f2e1844a3897ed6c5f276699c19b067acd95389704b20b7bf786fcf40c`).
+`engine/app.py` **is** changed since then: `_extract_state_dict` reads the checkpoint's
+`model_state` key and `_load_malgraph_runtime` refuses a partial load, so the bundle
+had to be re-published (`implementation_revision` = `81ff8f460e833866aa31bad1727ecf8810747f14070efeedd07cc07e6e25ccb5`, main `134024f`).  Both
+helpers are on the freeze list; their intentional revisions are registered in
+`docs/merge_main_test_lm_sources.json`.
 
-One consequence: the app-level fallback in `_predict_malgraph_single`, which
-re-extracts the graph when the analysis worker produced none, still uses the
-legacy extractor.  It is a protected helper, so changing it needs a reviewed
-entry in `protected_app_function_revisions`.  The fallback only runs after an
-analysis failure, and MalGraph is not in the decision allowlist yet, so the
-served verdict is unaffected; it has to be revisited when MalGraph enters the
-fusion.
+The contract-bound staged scan now hands the worker's graph to MalGraph, so the
+legacy fallback in `_predict_malgraph_single` only runs when the analysis produced
+no graph at all.  MalGraph is part of the 33-model fusion.
 
 ## The SMDA version coupling
 

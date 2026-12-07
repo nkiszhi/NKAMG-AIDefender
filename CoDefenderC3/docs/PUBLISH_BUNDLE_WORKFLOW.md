@@ -32,7 +32,7 @@ Docker 构建上下文是 `CoDefenderC3/`，所有路径都相对它：
 
 | 文件 | 大小（示例） | 作用 |
 |---|---|---|
-| `published_model/trained_models_runtime.pkl` | ~917 MB | bundle：32 个模型的权重 + 冻结的输入契约 + 决策策略，`deployable=false` |
+| `published_model/trained_models_runtime.pkl` | ~917 MB | bundle：33 个模型的权重（32 视图 + MalGraph）+ 冻结的输入契约 + 决策策略，`deployable=false` |
 | `published_model/fusion_policy.json` | ~145 KB | `fusion-policy-v1`：32×101 分位节点、top-3 名单、堆叠器系数、阈值 |
 | `published_model/manifest.json` | ~2 KB | 本次发布的 revision、sha256、fusion 指纹、发布约定 |
 
@@ -91,8 +91,8 @@ python -B -X utf8 tools/publish_bundle.py
 正常输出示例：
 
 ```
-current_implementation_revision: 5b6e1803...
-bundle written: ...\published_model\trained_models_runtime.pkl (916.8 MB, 32 models)
+current_implementation_revision: 81ff8f46...
+bundle written: ...\published_model\trained_models_runtime.pkl (916.8 MB, 33 models)
 fusion: quantile_top3_blend_stack fingerprint=bedb2c3f6...
 manifest updated: ...\published_model\manifest.json
 ```
@@ -112,6 +112,12 @@ python -B -X utf8 tools/publish_bundle.py \
     --bundle runs/<run>/trained_models.pkl \
     --fusion runs/<run>/fusion_policy.json
 ```
+
+### 3.1b 当前交付的签发方式（2026-12-07）
+
+`tools/publish_bundle.py` 只改写 `implementation_revision` 与指纹。本次对齐 main 时，bundle 里**每个模型源文件的 `source_sha256`** 也要刷新：它们是按旧的 CRLF 检出记录的，而仓库与镜像统一为 LF（文件内容去 CR 后逐字节相同）。因此本次用一次性脚本同时刷新 revision 与 32 个模型源身份，权重与 fusion 未动（fusion 指纹 `d71a3400…`）。
+
+> ⚠️ main 的 `tools/publish_bundle.py` 已改为写 `published_model/trained_models_runtime_mg.pkl` + `MANIFEST.json`（大写）；当前部署树用的是 `trained_models_runtime.pkl` + `manifest.json`。两套布局统一之前不能直接用 main 的脚本。
 
 ### 3.2 两个备用脚本（一般不用）
 

@@ -3,7 +3,7 @@
 | 权重文件 | `implementation_revision` | 配套代码 |
 |---|---|---|
 | `2026-full-gpu-v2-p10full/trained_models.pkl`（原始训练产物） | `4ce2ab49313df0294f1b0570e7e17b62aa0c2b61fe5a8add1fd771b065f1616e` | **tag `p10-training-tree-4ce2ab49`**（训练时的完整推理树） |
-| `2026-full-gpu-v2-p10full/trained_models_runtime.pkl`（为当前代码重发布） | `0855e8f2e1844a3897ed6c5f276699c19b067acd95389704b20b7bf786fcf40c` | **main `db09c5f`**（含 retrain-bundle loader 与 fusion） |
+| `published_model/trained_models_runtime.pkl`（33 模型：32 视图 + MalGraph，为当前代码重发布） | `81ff8f460e833866aa31bad1727ecf8810747f14070efeedd07cc07e6e25ccb5` | **main `134024f`**（含双重标准化修复、MalGraph 权重加载与取图修复、P0 阈值覆盖） |
 
 `implementation_revision` 是以下 8 个文件的 sha256 摘要：
 
@@ -31,14 +31,15 @@ engine/contract_pipeline.py  engine/staged_scan.py
 
 ## 镜像
 
-`codefender-c3:smda-p10` 已内置 `/app/published_model/trained_models_runtime.pkl` 与
-`/app/published_model/fusion_policy.json`，默认加载 p10 + top-3 融合。
+`codefender-c3:smda-p10-main`（当前交付）已内置 `/app/published_model/trained_models_runtime.pkl`（33 模型）、
+`/app/published_model/fusion_policy.json`、`/app/published_model/malgraph/` 与 `fusion_tiers/`，
+默认加载 p10 + MalGraph + top-3 融合。旧的 `codefender-c3:smda-p10` 是 32 模型版。
 
 ## 当前发布版本（published_model/）
 
 `published_model/trained_models_runtime.pkl` 是为**当前工作区源码**重发布的版本，
-`implementation_revision = 5b6e18036984cca7987257858dc6b57ef7ed147e6d511e917f11580114eff888`。
+`implementation_revision = 81ff8f460e833866aa31bad1727ecf8810747f14070efeedd07cc07e6e25ccb5`（main `134024f`）。
 只要上表 8 个源码文件任一变化，就必须用构建镜像的同一份源码重新发布，
 否则 `/reload-model` 会报 revision mismatch。配套 `fusion_policy.json` 指纹
-`bedb2c3f66a14cf643a25836e4e8d68359e75a76463372e447a59445220fd185`，
+`d71a34000713f991d63fb75b898c0eb5c5cb5a7ca3fcf958b253a4dba8f474ae`（33 模型），
 两文件必须同目录、成对替换。每次发布的元信息见 `published_model/manifest.json`。
