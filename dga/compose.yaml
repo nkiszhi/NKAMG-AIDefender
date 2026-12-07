@@ -1,0 +1,15 @@
+services:
+  dga:
+    restart: unless-stopped
+    build: .
+    image: nkamg-dga:27d-v1
+    ports:
+      - "127.0.0.1:18023:8080"
+    cpus: 2
+    mem_limit: 2g
+    pids_limit: 256
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m
+    security_opt:
+      - no-new-privileges:true

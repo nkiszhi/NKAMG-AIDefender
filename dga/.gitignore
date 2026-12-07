@@ -1,0 +1,8 @@
+# 本地 DGA 文件排除规则
+/config.ini
+/data/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.log
