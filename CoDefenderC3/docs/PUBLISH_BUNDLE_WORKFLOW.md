@@ -91,7 +91,7 @@ python -B -X utf8 tools/publish_bundle.py
 正常输出示例：
 
 ```
-current_implementation_revision: 81ff8f46...
+current_implementation_revision: f2599441...
 bundle written: ...\published_model\trained_models_runtime.pkl (916.8 MB, 33 models)
 fusion: quantile_top3_blend_stack fingerprint=bedb2c3f6...
 manifest updated: ...\published_model\manifest.json
@@ -116,6 +116,10 @@ python -B -X utf8 tools/publish_bundle.py \
 ### 3.1b 当前交付的签发方式（2026-12-07）
 
 `tools/publish_bundle.py` 只改写 `implementation_revision` 与指纹。本次对齐 main 时，bundle 里**每个模型源文件的 `source_sha256`** 也要刷新：它们是按旧的 CRLF 检出记录的，而仓库与镜像统一为 LF（文件内容去 CR 后逐字节相同）。因此本次用一次性脚本同时刷新 revision 与 32 个模型源身份，权重与 fusion 未动（fusion 指纹 `d71a3400…`）。
+
+> main 现在用 `app_source_hash()` 计算 `engine/app.py` 的摘要：被 HTTP 路由装饰的函数
+> 不计入 `implementation_revision`，改路由不再使 bundle 失效（改特征准备/评分/集成加载/
+> MalGraph 辅助函数仍然计入）。
 
 > ⚠️ main 的 `tools/publish_bundle.py` 已改为写 `published_model/trained_models_runtime_mg.pkl` + `MANIFEST.json`（大写）；当前部署树用的是 `trained_models_runtime.pkl` + `manifest.json`。两套布局统一之前不能直接用 main 的脚本。
 
