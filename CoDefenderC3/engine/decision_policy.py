@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import hashlib
 import json
+import os
 import re
 import numpy as np
 
@@ -57,6 +58,27 @@ class DecisionBatch:
         if failed:
             raise DecisionUnavailable("decision_unavailable:" + ",".join(failed))
         return self
+
+
+def threshold_override():
+    """The deployment-side operating point, or None.
+
+    ``CODEFENDER_DECISION_THRESHOLD`` moves the decision boundary without
+    touching the published policy: the weights, the fusion rule and the
+    calibrator stay exactly as frozen, only the boundary changes.  That makes
+    the operating point a deployment choice (one threshold per target
+    false-positive rate) instead of a model-side constant.
+    """
+    raw = os.environ.get("CODEFENDER_DECISION_THRESHOLD", "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError as error:
+        raise PolicyError("CODEFENDER_DECISION_THRESHOLD must be a number") from error
+    if not 0 < value < 1:
+        raise PolicyError("CODEFENDER_DECISION_THRESHOLD must be within (0, 1)")
+    return value
 
 
 @dataclass(frozen=True, init=False)
@@ -190,7 +212,10 @@ class DecisionPolicy:
             if fused.any():
                 raw[fused] = self._fusion.fuse(selected_values[fused], self.model_names)
         calibrated[usable] = self.calibrate(np.clip(raw[usable],0,1))
-        pred[usable] = apply_threshold(calibrated[usable], doc["threshold"])
+        boundary = threshold_override()
+        if boundary is None:
+            boundary = doc["threshold"]
+        pred[usable] = apply_threshold(calibrated[usable], boundary)
         rows = []
         for i, sid in enumerate(ids):
             excluded = {n:explanations[n][i] for j,n in enumerate(self.model_names) if not available[i,j]}
@@ -205,7 +230,7 @@ class DecisionPolicy:
                              fusion_method=(self._fusion.document.get("method") if self._fusion is not None else None),
                              fusion_fingerprint=(self._fusion.fingerprint if self._fusion is not None else None),
                              fusion_applied=bool(fused[i]),
-                             missing_model_policy=doc["missing_model_policy"], threshold=doc["threshold"],
+                             missing_model_policy=doc["missing_model_policy"], threshold=boundary,
                              comparator=doc["comparator"], calibrator=doc["calibrator"],
                              calibration_profile_status="full_coverage_not_certified" if complete[i] else "unverified_renormalized_profile"))
         for output in (pred, calibrated, raw):

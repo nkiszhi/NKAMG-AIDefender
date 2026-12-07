@@ -157,7 +157,12 @@ def _predict_per_model_batch(
                         expected = None if vname == "V1_byte" or vname.startswith("V8_") else core._expected_dim_for_model(ens, mname)
                     contract = getattr(ens, "_input_contract", None)
                     if contract is not None:
-                        row = contract.prepare(mname, x_view, batch=False)
+                        # Validate the frozen view here, but leave the view scaler to
+                        # _infer_model_scores: it standardises the batch it is handed,
+                        # so standardising here as well applied the scaler twice and fed
+                        # every model on a normalised view an input the training never
+                        # produced (measured: ALOHANet 0.1746 -> 0.4781 on one sample).
+                        row = contract.feature_contract.validate_view(vname, x_view, batch=False)
                     else:
                         row, dim_note = core._coerce_row_dim(np.asarray(x_view).reshape(-1), expected)
                         if dim_note:
