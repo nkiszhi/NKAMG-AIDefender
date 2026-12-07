@@ -1,0 +1,59 @@
+# Dockerfile.cpu.txy build context: only the exact COPY inputs of Dockerfile.cpu.txy.
+# Signature volumes are deliberately excluded; this image is pure-model only.
+*
+
+!requirements.txt
+!constraints-smda-validated.txt
+!config.py
+!model_registry.py
+!insn_categories.py
+!docker
+docker/*
+!docker/check_published_model.py
+
+!published_model
+published_model/*
+!published_model/trained_models_runtime_mg.pkl
+!published_model/fusion_policy.json
+!published_model/MANIFEST.json
+!published_model/malgraph
+!published_model/malgraph/best_checkpoint.pt
+!published_model/malgraph/train_external_function_name_vocab.jsonl
+!published_model/runtime
+
+!engine
+!core
+!models
+!scaner
+!feature_extraction
+
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/.git
+models/MalGraph_2022/**/features.jsonl
+models/MalGraph_2022/**/bad_files.txt
+models/MalGraph_2022/1_exec_model.py
+models/MalGraph_2022/build_malgraph_cache_fast.py
+models/MalGraph_2022/dataset.py
+models/MalGraph_2022/train_external_function_name_vocab.py
+engine/status.py
+scaner/build_md5_db.py
+
+# Explicit guards for anything signature-related.
+signatures/
+signature-seeds/
+docker/stage_signature_volume.py
+docker/stage_signatures.py
+
+# ── 发布产物必须逐字节进镜像（MANIFEST.json 门禁）─────────────────────
+# MANIFEST.json 为 published_model/ 下的每个文件记了 sha256，
+# check_published_model.py 会逐个核对"文件存在 + 摘要一致"。
+# 上面的 published_model/* 与全局 **/*.pyc / **/__pycache__ 会把
+# published_model/README.md 和 runtime/ 下的 cp311 .pyc 一并挡掉 → 校验必然
+# 报 "declared file missing"。这里整体放行。
+!published_model/**
+
+# Only the current delivery bundle goes into the image.
+published_model/trained_models_runtime_mg.pkl.old
+published_model/trained_models_runtime_mg.repub.pkl

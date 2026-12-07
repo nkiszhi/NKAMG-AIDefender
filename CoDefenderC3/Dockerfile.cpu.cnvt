@@ -1,5 +1,5 @@
 # =============================================================================
-#  CoDefenderC3 —— CPU 生产镜像（SMDA 4.3.10 后端 + 33 模型发布包）
+#  CoDefenderC3 —— CPU 生产镜像（SMDA 4.3.10 后端 + 33 模型发布包 + 完整签名卷）
 # =============================================================================
 #  基础镜像：multiscan_basic_v3（私有基础镜像，**不带** :with_binja）
 #  反汇编后端：SMDA 4.3.10（部署侧，D/E 特征与训练缓存逐字节一致）
@@ -16,28 +16,40 @@
 #    · Dockerfile.smda.cpu-serve —— 最接近本镜像，但 python 基线不同
 #
 #  ── 构建（在 CoDefenderC3/ 目录执行）──────────────────────────────────
+#      python docker/check_published_model.py
+#      python docker/stage_signature_volume.py check signatures
 #      python docker/check_context.py --dockerfile Dockerfile.cpu.cnvt
-#      docker build -f Dockerfile.cpu.cnvt -t codefender-c3:cpu .
+#      docker build -f Dockerfile.cpu.cnvt -t codefender-c3:cnvt .
 #    本镜像整卷 COPY 已初始化的 signatures/（含 versions/jobs），
 #    用配套 Dockerfile.cpu.cnvt.dockerignore 放行；不要用 stage_signatures.py
-#    （它只认扁平旧副本，当前版本化卷会直接拒绝暂存）。
+#    （它只认扁平旧副本，当前版本化卷会直接拒绝暂存）。签名卷必须停写且
+#    无活动任务，否则 stage_signature_volume.py check 会直接拒绝。
 #
 #  ── 运行 ─────────────────────────────────────────────────────────────
-#      docker run -d --name cf-cpu \
-#        -p 127.0.0.1:18001:18001 codefender-c3:cpu
+#      docker run -d --name cf-cnvt \
+#        -p 127.0.0.1:8000:8000 codefender-c3:cnvt
 #    持久化签名日更（命名卷，Docker 首次挂载自动预填镜像内签名卷）：
-#      docker volume create cf-cpu-signatures
-#      docker run -d --name cf-cpu -p 127.0.0.1:18001:18001 \
-#        --mount type=volume,src=cf-cpu-signatures,dst=/app/signatures \
-#        codefender-c3:cpu
-#    若必须与本机实测一致使用 8000 端口：
-#      docker run -d --name cf-cpu -p 127.0.0.1:8000:8000 \
-#        -e CODEFENDER_PRODUCTION_PORT=8000 codefender-c3:cpu
+#      docker volume create cf-cnvt-signatures
+#      docker run -d --name cf-cnvt -p 127.0.0.1:8000:8000 \
+#        --mount type=volume,src=cf-cnvt-signatures,dst=/app/signatures \
+#        codefender-c3:cnvt
+#    覆盖端口（如 18001）：
+#      docker run -d --name cf-cnvt -p 127.0.0.1:18001:18001 \
+#        -e CODEFENDER_PRODUCTION_PORT=18001 codefender-c3:cnvt
 #
 #  ── 自检 ─────────────────────────────────────────────────────────────
-#      curl -s http://127.0.0.1:18001/readyz     # {"ready":true,...}
-#      curl -s http://127.0.0.1:18001/health     # model_count 期望 33
-#      curl -s http://127.0.0.1:18001/model-info # MalGraph 已加载
+#      curl -s http://127.0.0.1:8000/readyz     # {"ready":true,...}
+#      curl -s http://127.0.0.1:8000/health     # model_count 期望 33
+#      curl -s http://127.0.0.1:8000/model-info # MalGraph 已加载
+#      curl -s http://127.0.0.1:8000/metrics    # hash_db.enabled 期望 true
+#
+#  ── 接口契约 ─────────────────────────────────────────────────────────
+#    · /predict-single            生产精简投影（无 PerModelScores），带签名预检
+#    · /predict-single-detail     33 模型逐模型分数，precheck=none
+#    · /predict-stream            dev 纯模型流式，precheck=none，逐模型进度
+#    · /predict-directory         目录批量，带签名预检
+#    需要逐模型分数请用 /predict-single-detail 或 /predict-stream；
+#    不带签名库的交付请用 Dockerfile.cpu.txy。
 #
 #  ── 关键设计说明 ─────────────────────────────────────────────────────
 #    1) SMDA 4.3.10 用 constraints-smda-validated.txt 钉死。requirements.txt
@@ -111,14 +123,14 @@ print('   CPU ABI OK: torch=%s torchvision=%s smda=%s' % (torch.__version__, tor
 # 校验每个文件的 SHA256、33 槽位（含 MalGraph）、bundle revision 与源码一致。
 COPY published_model/ ./published_model/
 COPY docker/check_published_model.py ./docker/check_published_model.py
-RUN python3 docker/check_published_model.py
 
 # ── 6. 签名卷（实测运行口径：hash_db+model）─────────────────────────────
 # 必须是已初始化整卷（catalog.sqlite3 + versions/ + jobs/），种子目录不行。
 # 整卷 COPY 由配套 Dockerfile.cpu.cnvt.dockerignore 放行（排除机器本地的写锁）。
+# signature-seeds/ 只是初始化种子，不进镜像；CODEFENDER_HASH_DB_DIR 仅用于
+# 与生产签名卷做路径分离检查，运行时不会读取它。
 COPY signatures/ ./signatures/
 COPY docker/stage_signature_volume.py ./docker/stage_signature_volume.py
-RUN python3 docker/stage_signature_volume.py check /app/signatures
 
 # ── 7. 应用代码 ────────────────────────────────────────────────────────
 COPY config.py model_registry.py insn_categories.py ./
@@ -127,6 +139,18 @@ COPY core/               ./core/
 COPY models/             ./models/
 COPY scaner/             ./scaner/
 COPY feature_extraction/ ./feature_extraction/
+
+# ── 7b. 构建期校验（必须在应用代码之后）─────────────────────────────────
+# 两个校验脚本都要 import 应用代码，所以不能放在 published_model/ signatures/
+# 的 COPY 之后立刻执行（那时 engine/ models/ scaner/ 还没进镜像）：
+#   · check_published_model.py → models.input_contract → engine.feature_contract；
+#     经 models/__init__.py → models.ensemble → config 读取源码实现修订号
+#     （implementation_revision），用来确认 bundle 与当前源码同版本。
+#   · stage_signature_volume.py → engine.production_signatures /
+#     engine.signature_storage / engine.signature_update，并 import
+#     scaner/scanner 探测黑名单分片表结构。
+RUN python3 docker/check_published_model.py && \
+    python3 docker/stage_signature_volume.py check /app/signatures
 
 # ── 8. 运行期环境（与本机 start_local.sh 实测一致）──────────────────────
 ENV OPENBLAS_NUM_THREADS=1 \
@@ -148,7 +172,9 @@ ENV OPENBLAS_NUM_THREADS=1 \
     CODEFENDER_MALGRAPH_DEVICE=cpu \
     CODEFENDER_ENV=prod \
     CODEFENDER_RUNTIME_CFG_DISABLE=1 \
+    CODEFENDER_INCLUDE_DE=1 \
     CODEFENDER_PRODUCTION_SIGNATURE_DIR=/app/signatures \
+    CODEFENDER_HASH_DB_DIR=/app/signature-seeds \
     CODEFENDER_HASH_DB_ENABLED=1 \
     CODEFENDER_FUZZY_DB_ENABLED=1 \
     CODEFENDER_REQUIRE_HASH_DB=1 \
@@ -158,7 +184,7 @@ ENV OPENBLAS_NUM_THREADS=1 \
     CODEFENDER_HARD_TIMEOUT=960 \
     CODEFENDER_MAX_CONCURRENT=1 \
     CODEFENDER_PRODUCTION_HOST=0.0.0.0 \
-    CODEFENDER_PRODUCTION_PORT=18001 \
+    CODEFENDER_PRODUCTION_PORT=8000 \
     CODEBUDDY_SAFE_DELETE_ENABLED=0
 # fusion_policy.json 与 bundle 同目录，引擎自动加载，不要改名或移走。
 # checkpoint 的 pool_type 自动从 model_params 读取，无需 MALGRAPH_PARAMS_JSON。
@@ -168,13 +194,14 @@ RUN python3 -c "from engine.startup import configure_disassembly_backend; \
 assert configure_disassembly_backend() == 'smda'; \
 import config; assert config.ENV_PROFILE == 'prod'; \
 assert config.HASH_DB_ENABLED and config.FUZZY_DB_ENABLED and config.REQUIRE_HASH_DB; \
-from engine.app import app, DISASM_BACKEND; \
+from engine.app import app, DISASM_BACKEND, DEFAULT_INCLUDE_DE; \
 assert DISASM_BACKEND == 'smda' and app.title == 'CoDefender production'; \
+assert DEFAULT_INCLUDE_DE is True, '33-model contract requires include_de=true'; \
 print('   engine import + production config OK')"
 
-EXPOSE 8000 18001
+EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=300s --retries=3 \
-    CMD python3 -c "import json, os, urllib.request; p = os.environ.get('CODEFENDER_PRODUCTION_PORT', '18001'); r = urllib.request.urlopen('http://127.0.0.1:%s/readyz' % p, timeout=3); assert r.status == 200 and json.load(r).get('ready') is True"
+    CMD python3 -c "import json, os, urllib.request; p = os.environ.get('CODEFENDER_PRODUCTION_PORT', '8000'); r = urllib.request.urlopen('http://127.0.0.1:%s/readyz' % p, timeout=3); assert r.status == 200 and json.load(r).get('ready') is True"
 
-# 端口可由 -e CODEFENDER_PRODUCTION_PORT 覆盖（默认 18001，实测口径 8000）。
-CMD ["sh", "-c", "exec python3 -m uvicorn engine.app:app --host 0.0.0.0 --port \"${CODEFENDER_PRODUCTION_PORT:-18001}\" --workers 1"]
+# 端口可由 -e CODEFENDER_PRODUCTION_PORT 覆盖（默认 8000，与 start_local.sh 一致）。
+CMD ["sh", "-c", "exec python3 -m uvicorn engine.app:app --host 0.0.0.0 --port \"${CODEFENDER_PRODUCTION_PORT:-8000}\" --workers 1"]

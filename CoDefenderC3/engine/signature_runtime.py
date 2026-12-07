@@ -140,6 +140,8 @@ def state() -> dict:
         "white_version": None,
         "pending_jobs": 0,
         "degraded_reason": "",
+        "compaction": {"running": False, "converted": 0, "skipped": 0, "failed": 0,
+                       "pending": 0, "finished": False},
     }
     if store is None:
         return info
@@ -152,4 +154,8 @@ def state() -> dict:
         except Exception:
             pass
         info["pending_jobs"] = store.pending_jobs()
+        try:
+            info["compaction"] = store.compaction_status()
+        except Exception:
+            pass
     return info

@@ -20,6 +20,7 @@ from zipfile import BadZipFile
 
 from engine.production_signatures import Pair, ProductionLookup, WHITE, check_white, readonly
 from engine.signature_bundle import BundleError, BundleTooLarge, MAX_ZIP, inspect_bundle, open_bundle, prepare_operations
+from engine.signature_compaction import VolumeCompactor
 from engine.signature_storage import (apply_black, attached, convert_to_incremental, copy_db,
                                       copy_seed_black, probe_black, reclaim_shard, seal, sync_dir,
                                       write_db)
@@ -138,6 +139,12 @@ class SignatureStore:
         self._guard = threading.Lock()
         self._cancel_requested = threading.Event()  # only the single claimed job
         self._cleanup_requested = threading.Event()
+        self._compactor = None
+        # Serializes shard-level work between the updater and the background
+        # compactor. The updater copies shards while it builds the next
+        # generation, and the compactor rewrites them; both touch the same
+        # files, so they must not overlap.
+        self._shard_lock = threading.RLock()
         self._pins = Counter()
         self._bad_white = None
         self._started = False
@@ -176,6 +183,15 @@ class SignatureStore:
             self._started = True
             self.enabled = True
             self.degraded_reason = ""
+            # Convert the volume to the reclaimable layout in the background.
+            # The volume is already serving at this point, so the startup cost
+            # of rewriting shards is paid while traffic flows instead of
+            # blocking the service. This process holds the writer lock, so the
+            # compactor never touches a shard the updater is writing.
+            self._compactor = VolumeCompactor(
+                self.root, skip=self._compaction_skip, lock=self._shard_lock,
+                active_provider=self._active_generations)
+            self._compactor.start()
         except BaseException:
             self._lock_file.close()
             self._lock_file = None
@@ -209,6 +225,9 @@ class SignatureStore:
 
     def close(self):
         self._started = False
+        if self._compactor is not None:
+            self._compactor.stop()
+            self._compactor = None
         if self._worker is not None:
             self._stop.set()
             self._wake.set()
@@ -217,6 +236,66 @@ class SignatureStore:
         if self._lock_file is not None:
             self._lock_file.close()
             self._lock_file = None
+
+    def compaction_status(self):
+        """Background conversion progress for the reclaimable volume layout.
+
+        The compactor rewrites shards so that deleting a signature can return
+        the pages to the filesystem. It runs after the volume is already
+        serving, so a fresh volume reports progress here while it converts.
+        """
+        compactor = self._compactor
+        if compactor is None:
+            return {"running": False, "converted": 0, "skipped": 0, "failed": 0,
+                    "pending": 0, "finished": False}
+        return {
+            "running": not compactor.finished,
+            "converted": compactor.converted,
+            "skipped": compactor.skipped,
+            "failed": compactor.failed,
+            "pending": compactor.pending,
+            "finished": compactor.finished,
+        }
+
+    def _active_generations(self):
+        """The generations the catalog currently points at."""
+        try:
+            with closing(readonly(self.catalog)) as conn:
+                row = conn.execute(
+                    "SELECT black,white,previous_black,previous_white FROM active WHERE id=1"
+                ).fetchone()
+        except (OSError, sqlite3.Error):
+            return ()
+        return tuple(value for value in row if value)
+
+    def _compaction_skip(self, path):
+        """True when a file belongs to a generation that is serving traffic.
+
+        The active pair and any generation with an open reader are left alone:
+        SQLite refuses to rewrite a database that is in use, and those files
+        are the ones the hot path depends on. The remaining generations are
+        converted in the background.
+        """
+        versions = self.versions
+        try:
+            relative = Path(path).resolve().relative_to(versions.resolve())
+        except (ValueError, OSError):
+            return False
+        generation = relative.parts[0] if relative.parts else ""
+        if not generation:
+            return False
+        with self._guard:
+            if generation in self._pins:
+                return True
+            try:
+                with closing(readonly(self.catalog)) as conn:
+                    row = conn.execute(
+                        "SELECT black,white,previous_black,previous_white FROM active WHERE id=1"
+                    ).fetchone()
+            except (OSError, sqlite3.Error):
+                return True
+        active = {value for value in row if value}
+        return generation in active
 
     def _active(self, conn):
         row = conn.execute("SELECT black,white FROM active WHERE id=1").fetchone()
@@ -237,6 +316,11 @@ class SignatureStore:
             self._pins.update((black, white))
         try:
             white_db = None if white == self._bad_white else self.versions / white / WHITE
+            # The shard lock is deliberately NOT held across the caller's
+            # code: a caller may submit an update while holding this lookup,
+            # and the updater needs the same lock to copy the shards it reads.
+            # SQLite already refuses to rewrite a database that is open for
+            # reading, so the compactor simply retries such a shard later.
             with ProductionLookup(core, Pair(self.versions / black, white_db)) as lookup:
                 yield lookup
         finally:
@@ -437,10 +521,14 @@ class SignatureStore:
             black, white = self._active(conn)
         black_candidate = self.versions / ("b-" + job_id)
         white_candidate = self.versions / ("w-" + job_id)
-        counts = apply_black(self.versions / black, black_candidate, delta, self.scanner,
-                             check_cancel=self._check_cancel)
-        self._check_cancel()
-        counts.update(self._apply_white(self.versions / white / WHITE, white_candidate, delta))
+        # The updater copies shards out of the active generation while the
+        # compactor may be rewriting them, so the two never overlap.
+        with self._shard_lock:
+            counts = apply_black(self.versions / black, black_candidate, delta, self.scanner,
+                                 check_cancel=self._check_cancel)
+            self._check_cancel()
+            counts.update(self._apply_white(self.versions / white / WHITE, white_candidate, delta,
+                                            check_cancel=self._check_cancel))
         self._check_cancel()
         changed = any(counts.values())
         new_black = black_candidate.name if any(value for key, value in counts.items() if not key.startswith("white_")) else black
@@ -470,7 +558,7 @@ class SignatureStore:
                  "published" if changed else "no_changes", job_id, counts)
 
     @staticmethod
-    def _apply_white(old, folder, delta):
+    def _apply_white(old, folder, delta, *, check_cancel=None):
         with closing(readonly(delta)) as ops:
             touched = ops.execute("SELECT 1 FROM ops WHERE lane IN ('white_add','white_delete') LIMIT 1").fetchone()
         counts = dict(white_added=0, white_deleted=0)
@@ -486,5 +574,5 @@ class SignatureStore:
                     "SELECT sha FROM delta.ops WHERE lane='white_add'").rowcount
             # The allowlist is a single database, so it is reclaimed here rather
             # than per shard. Without this the allowlist only ever grows.
-            reclaim_shard(candidate)
+            reclaim_shard(candidate, check_cancel=check_cancel)
         return counts

@@ -20,7 +20,12 @@ engine/feature_contract.py        engine/app.py
 engine/contract_pipeline.py       engine/staged_scan.py
 ```
 
-服务加载 bundle 时会拿这个值和运行时代码算出来的值比对，不一致就拒绝启动（报 `model-input implementation revision mismatch`）。所以**只要这 8 个文件有改动，已发布的 bundle 就失效，必须重新发布**。
+其中 `engine/app.py` 自 2026-12-07 起按 **AST 剔除 HTTP 层后的源码**计算（`app_source_hash()`）：带 `@app.get/post/...`、`@app.on_event`、`@app.middleware`、`@app.exception_handler` 的模块级函数（连同前导空行）不计入；其余 7 个文件仍按字节哈希。
+
+服务加载 bundle 时会拿这个值和运行时代码算出来的值比对，不一致就拒绝启动（报 `model-input implementation revision mismatch`）。所以**只要上述范围内有改动，已发布的 bundle 就失效，必须重新发布**。
+
+- 改 HTTP 路由 / 投影 / 断开保护 / 新增接口：**不再需要重签**（app.py 的路由函数被 AST 剔除；`engine/contract_app.py` 从来不在清单内）。
+- 改特征提取 / 逐模型打分 / 模型装载 / MalGraph 推理：**仍必须重签**，这是防止旧权重跑在新口径上的硬门禁。
 
 两个运行时开关（`CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT=1`、`CODEFENDER_ALLOW_RUNTIME_MISMATCH=1`）分别跳过"未认证产物"和"包版本不一致"检查，**都不能豁免这道 revision 门禁**。
 
@@ -185,6 +190,7 @@ docker build -f Dockerfile.smda -t codefender-c3:smda-p10 .
 | 现象 | 原因 / 处理 |
 |---|---|
 | `model-input implementation revision mismatch` | 源码与签发时不一致。用**当前源码**跑 `tools/publish_bundle.py`；若镜像内代码不同，改用容器内同版本代码签发 |
+| 同上，但重签发后仍报 `bundle model reconstruction failed: <模型名>` | 该模型依赖 `torch_geometric`。包内权重键名固定为 `conv*.lin.weight`，只有 PyG **可正常导入**时才匹配；PyG 导入失败会让构造器静默退回非 PyG 分支（`use_pyg=False`），键名随之改变而 strict 加载失败。先确认 `python -c "import torch_geometric"` 可用，再排查版本 |
 | `retrain artifact is not certified deployable` | 缺 `CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT=1` |
 | `model package version mismatch` | 运行时与训练 pin 不一致，设 `CODEFENDER_ALLOW_RUNTIME_MISMATCH=1` |
 | `contract-bound extraction bundle required` | 旧代码的 staged_scan 不支持契约 bundle，需使用含 `run_contract_staged` 的版本 |

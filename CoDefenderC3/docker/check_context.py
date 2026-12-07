@@ -4,7 +4,7 @@
 CoDefenderC3 — Docker 构建上下文预检（stage 之后、docker build 之前）
 =====================================================================
 
-一次 `docker build` 要过 1.7GB 的上下文（736MB 模型 + 1000MB 签名库），
+一次 `docker build` 可能要过 GB 级上下文（发布模型、签名卷或两者皆有），
 路径写错、或被 .dockerignore 误挡的代价是几十分钟白跑。这个脚本把三类
 失败前移到 1 秒内：
 
@@ -309,9 +309,9 @@ def main(argv: List[str] | None = None) -> int:
             print("  ! %s" % p)
         return 2
 
-    print("── 结论：通过。预计镜像内容 %s（含 736MB 模型 + ~1000MB 签名库）──" %
+    print("── 结论：通过。预计镜像内容 %s（按当前 Dockerfile 的 COPY 规则统计）──" %
           human(ok_total))
-    print("  下一步: docker build -t codefender-c3:v8 .")
+    print("  下一步: docker build -f <Dockerfile> -t <tag> .")
     return 0
 
 

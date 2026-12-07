@@ -1,6 +1,6 @@
 # p10 Docker 构建 / 运行 / 打包
 
-镜像内默认加载 **p10 32 模型 + top-3 融合**，纯 CPU 生产镜像只打包发布目录中的配套文件，旧 `ensemble.pkl` 仅用于其他镜像或本地回退。
+镜像内默认加载 **33 模型发布包（含 MalGraph 特殊槽位）+ 同目录 fusion_policy.json**，纯 CPU 镜像只打包发布目录中的配套文件，旧 `ensemble.pkl` 仅用于其他镜像或本地回退。入口统一为 `engine.app:app`，默认端口 8000。
 
 ## 1. 构建上下文准备
 
@@ -15,65 +15,88 @@ cp "$RELEASE_DIR/trained_models_runtime.pkl" "$RELEASE_DIR/fusion_policy.json" \
 
 `published_model/` 是唯一发布目录。模型（约 917 MB）、融合策略和清单必须来自同一次发布；更新内嵌文件时重建镜像和容器。只有在另行挂载了受控的模型发布目录时，才在三个文件全部就位后调用 `/reload-model`（不传 `model_path`）。
 
-## 2. 纯 CPU 生产镜像（engine.app:app）
+## 2. 纯 CPU 镜像（engine.app:app，端口 8000）
 
-在 Linux x86_64 Docker 构建机，从项目目录执行。生产使用 Dockerfile.smda.cpu-serve；旧 Dockerfile.smda 是无签名预检的评估镜像，不作为本交付物。
+当前交付两份互斥的 CPU 镜像，均为 Python 3.11+、SMDA 4.3.10 主后端、33 模型发布包、CPU 推理、Uvicorn 单进程，默认端口 8000：
 
-### 构建侧准备完整签名卷
+| Dockerfile | 标签 | 签名库 | 交付接口 | 适用 |
+|---|---|---|---|---|
+| `Dockerfile.cpu.cnvt` | `codefender-c3:cnvt` | **整卷携带** `signatures/` | 生产全套：`/predict-single`（精简投影）、`/predict-single-detail`、`/predict-stream`、`/predict-directory` | 需要 hash 预检和签名日更的生产 |
+| `Dockerfile.cpu.txy` | `codefender-c3:txy` | **不携带**，签名层全关 | 只承诺 `/predict-single-detail` 与 `/predict-stream` | 纯模型、无签名库的模型调用 |
 
-构建直接读取项目根目录的 `signatures/`。该目录必须是**已初始化且停写的完整卷**，根目录应含 `catalog.sqlite3`、`versions/` 和 `jobs/`。项目根目录的 `signature-seeds/` 仅作种子，不进 CPU 镜像。先让待处理日更全部完成，停止所有使用该卷的服务后再取快照；不能复制仍在写入的 SQLite 文件。
+两者都不装 CUDA / BinaryNinja，不打入旧 `ensemble.pkl`，不动用 supervisor，均用 `/readyz` 做健康检查。发布模型必须是 `published_model/trained_models_runtime_mg.pkl`，并与同目录 `fusion_policy.json`、`malgraph/` 与 `runtime/` 来自同一次发布。
 
-仅在没有现成运行卷时，在**构建侧**用已安装项目依赖的 Python 环境离线初始化一次。黑名单路径需指向 CURRENT 指定的实际发布目录，有 `MD5_DISABLED` 标记；所有者 CSV 必须是用于生成该版黑名单的完整原始文件。
+> ⚠️ 构建前先跑 `python docker/check_published_model.py`，返回 0 才继续。若报 `bundle revision … != source revision …`，说明工作区源码与 bundle 冻结的 `implementation_revision` 不一致（Windows 上常见诱因是 CRLF/LF 行尾变化），必须按 [PUBLISH_BUNDLE_WORKFLOW.md](PUBLISH_BUNDLE_WORKFLOW.md) 重签发 bundle；`CODEFENDER_ALLOW_RUNTIME_MISMATCH=1` 只 waive 包版本，**不能**绕过这道门禁。
+
+### 2.1 带签名库：Dockerfile.cpu.cnvt
+
+构建前必须确认签名卷已初始化且停写，根目录含 `catalog.sqlite3`、`versions/`、`jobs/`：
 
 ```bash
-# 已有初始化完成的整卷就跳过这条初始化命令。
+cd CoDefenderC3
+python docker/check_published_model.py
+python docker/stage_signature_volume.py check signatures
+python docker/check_context.py --dockerfile Dockerfile.cpu.cnvt
+docker build -f Dockerfile.cpu.cnvt -t codefender-c3:cnvt .
+```
+
+`signature-seeds/` 只是初始化种子，不进镜像。若没有现成运行卷，先在构建侧离线初始化（不要复制仍在写入的 SQLite）：
+
+```bash
 python3 -m engine.signature_seed --volume "$PWD/signatures" \
   --blacklist /absolute/path/to/active-blacklist-release \
   --allowlist /absolute/path/to/sha256_allowlist.sqlite3 \
   --ownership-csv /absolute/path/to/original-blacklist.csv
 ```
 
-### 构建镜像
+运行与持久化日更：
 
 ```bash
-bash docker/build_smda_cpu.sh codefender-c3:smda-cpu --platform linux/amd64 --progress=plain
+docker run -d --name cf-cnvt -p 127.0.0.1:8000:8000 codefender-c3:cnvt
+
+# 需要持久化签名更新时使用全新命名卷；Docker 首次挂载会预填镜像内签名卷。
+docker volume create cf-cnvt-signatures
+docker run -d --name cf-cnvt -p 127.0.0.1:8000:8000 \
+  --mount type=volume,src=cf-cnvt-signatures,dst=/app/signatures \
+  codefender-c3:cnvt
 ```
 
-脚本校验源卷，拒绝活动写者、缺损卷、待处理任务及非空 SQLite WAL/回滚日志。Dockerfile 直接执行 `COPY signatures/ /app/signatures/`，不再建暂存副本；保留目录结构、各版本和作业历史，仅排除本机写锁文件。镜像构建时检查目录、活动/保留版本及其库表。黑白名单种子和原始 CSV 不进镜像。`CODEFENDER_HASH_DB_DIR` 指向空置的 `/app/signature-seeds`，与运行卷路径分开。
+空宿主 bind mount 会遮蔽镜像内置卷；已有命名卷不会被镜像覆盖。每个写卷只给一个实例使用。`/reload-model`、`/admin/config`、`/update-signatures` 不提供应用层鉴权，生产应置于可信内网或带鉴权的代理后。
 
-镜像校验模型、融合策略的大小/SHA256 及源码修订，并检查 CPU PyTorch、torchvision ABI、SMDA 和生产入口可导入。不安装 CUDA 或 BinaryNinja，不打入旧 `ensemble.pkl`。Uvicorn 单进程启动 `engine.app:app`，容器只提供 `18001`，Docker 健康检查使用 `/readyz`。
-
-### 运行及验收
-
-无需执行 seed，也无需挂载签名卷就能直接运行：
+### 2.2 不带签名库：Dockerfile.cpu.txy
 
 ```bash
-docker run -d --name cf-smda-cpu -p 127.0.0.1:18001:18001 codefender-c3:smda-cpu
+cd CoDefenderC3
+python docker/check_published_model.py
+python docker/check_context.py --dockerfile Dockerfile.cpu.txy
+docker build -f Dockerfile.cpu.txy -t codefender-c3:txy .
+
+docker run -d --name cf-txy -p 127.0.0.1:8000:8000 codefender-c3:txy
 ```
 
-不挂载时，后续签名更新只留在该容器的可写层，删除容器即丢失。需要持久化时，将**全新 Docker 命名卷**挂到 `/app/signatures`；Docker 首次挂载时会预填镜像内容，不要设置 `volume-nocopy`。空宿主 bind mount 会遮蔽镜像内置卷。已有命名卷中的数据不会被镜像覆盖，重建镜像也不会更新该卷。升级旧部署时，停止原容器，再把同一个命名卷的挂载目标改为 `/app/signatures`，即可保留日更。每个写卷只给一个实例使用。
+镜像内不存在 `/app/signatures` 与 `/app/signature-seeds`，环境变量显式设置 `HASH_DB_ENABLED=0`、`FUZZY_DB_ENABLED=0`、`REQUIRE_HASH_DB=0`、`REQUIRE_ALLOWLIST=0`，`signature_runtime.acquire()` 直接返回 `None`。`/predict-single-detail` 固定 `precheck='none'`，`/predict-stream` 使用 dev 纯模型实现（逐模型进度、软断开保护），二者都不读签名库。
 
-下方完整验收命令与上面二选一（使用同一端口）；用未使用过的验收卷名，不要接入正在使用的生产卷。确保 HOST_TEST_DIR 是仅放可信、小体积 PE 测试文件的绝对目录，包含 sample.exe；该文件不要命中黑/白签名以覆盖实际模型推理。验收端口只映射到回环地址；签名更新不要求应用层 Token。
+调用示例：
 
 ```bash
-export HOST_TEST_DIR=/absolute/path/to/benign-pe-fixtures
-docker volume create cf-smda-cpu-accept-signatures
-docker run -d --name cf-smda-cpu-accept \
-  -p 127.0.0.1:18001:18001 \
-  --mount type=volume,src=cf-smda-cpu-accept-signatures,dst=/app/signatures \
-  --mount "type=bind,src=$HOST_TEST_DIR,dst=/fixtures,readonly" \
-  codefender-c3:smda-cpu
+curl -sS -X POST http://127.0.0.1:8000/predict-single-detail \
+  -F "file=@/path/to/sample.exe"
 
-docker logs --tail 100 cf-smda-cpu-accept
-python3 docker/test_production_api.py --sample "$HOST_TEST_DIR/sample.exe" \
-  --server-directory /fixtures --expected-models 32 --isolated-write-tests
+curl -N -sS -X POST http://127.0.0.1:8000/predict-stream \
+  -F "file=@/path/to/sample.exe"
 ```
 
-验收脚本返回 0 才表示所测项目通过。默认不会重载模型或提交签名；全量选项仅用于独立容器和验收卷。分别检测省略 `include_de`、显式为 `true` 和显式为 `false` 的请求，不用成功的健康探针代替推理测试。目录参数是**容器路径**，不是宿主机路径。运行实例还应确认 Docker `health=healthy`，查看 CPU 推理及 SMDA 日志。不加 `--gpus`。`/reload-model`、`/admin/config` 和 `/update-signatures`（含任务查询）不提供应用层鉴权，生产应在可信内网或带鉴权的代理后按路由控制访问。
+### 2.3 通用自检
 
-当前 p10 产物声明 deployable=false，默认拒绝启动。上面的命令面向已验收的 bundle；如只做内部复测，且确认模型来源可信、明确同意包版本差异，可在 docker run 时额外传入 -e CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT=1 和 -e CODEFENDER_ALLOW_RUNTIME_MISMATCH=1。后者用于本轮 CUDA 训练 wheel 与 CPU wheel 的版本差异，不豁免源码修订/模型源文件校验；两项都不应作为掩盖生产验收失败的手段。
+```bash
+curl -s http://127.0.0.1:8000/readyz     # {"ready":true,"model_count":33,...}
+curl -s http://127.0.0.1:8000/health     # status=ok，model_count=33
+curl -s http://127.0.0.1:8000/model-info # MalGraph 已加载
+curl -s http://127.0.0.1:8000/metrics    # cnvt: hash_db.enabled=true；txy: false
+```
 
-> 已知验收阻塞：当前 p10 bundle 绑定了完整特征输入。生产、开发和 Web 兼容入口的单文件和目录接口省略 `include_de` 时均默认 `true`；不要在 p10 部署中将 `CODEFENDER_INCLUDE_DE` 设为 `false`。以不命中签名的可信 PE 试跑时，显式传 `include_de=false` 仍可能导致单文件 HTTP 500，或目录返回 HTTP 200 但条目标记 `Error`。应在明确快速模式的接口契约并复测通过后交付。
+两个 opt-in（`CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT=1`、`CODEFENDER_ALLOW_RUNTIME_MISMATCH=1`）已写进 Dockerfile ENV。后者只 waive 包版本，不豁免源码 `implementation_revision`、模型来源或特征契约。`CODEFENDER_INCLUDE_DE=1` 已显式写入，33 模型契约不要改成 `false`。
+
 
 ## 3. GPU 镜像（Dockerfile.smda.gpu）
 
@@ -104,22 +127,27 @@ GPU 镜像的 `codefender.smda.gpu-{train,serve}.ini` 同样指向
 
 ## 4. 验收后导出及离线交付
 
-从通过验收的 CPU 镜像生成归档及校验文件（命令需要 Bash）：
+从通过验收的 CPU 镜像生成归档及校验文件（命令需要 Bash），按交付镜像替换 `<tag>`：
 
 ```bash
 set -o pipefail
-docker save codefender-c3:smda-cpu | gzip -1 > codefender-c3-smda-cpu.tar.gz
-sha256sum codefender-c3-smda-cpu.tar.gz > codefender-c3-smda-cpu.tar.gz.sha256
+TAG=codefender-c3:cnvt   # 或 codefender-c3:txy
+docker save "$TAG" | gzip -1 > codefender-c3-cpu.tar.gz
+sha256sum codefender-c3-cpu.tar.gz > codefender-c3-cpu.tar.gz.sha256
 ```
 
 在目标机（Linux x86_64）验证、导入：
 
 ```bash
-sha256sum -c codefender-c3-smda-cpu.tar.gz.sha256
-docker load -i codefender-c3-smda-cpu.tar.gz
+sha256sum -c codefender-c3-cpu.tar.gz.sha256
+docker load -i codefender-c3-cpu.tar.gz
 ```
 
-## 4.1 MalGraph（33 模型版）
+## 4.1 MalGraph（33 模型版，历史手工打包说明）
+
+当前 `Dockerfile.cpu.cnvt` / `Dockerfile.cpu.txy` 已直接 `COPY published_model/`，
+其中 `malgraph/` 与 `runtime/` 随发布包整目录进镜像，无需再手工复制。
+以下命令只供理解发布包结构或离线重建发布目录时参考：
 
 ```bash
 # 1) 固定运行时：把重训用的 SMDA 5.0.2 整个目录放进镜像

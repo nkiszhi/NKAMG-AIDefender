@@ -8,7 +8,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from engine.production_signatures import EXACT, FUZZY, OWNERS, readonly, shard
+from engine.production_signatures import EXACT, FUZZY, OWNERS, WHITE, readonly, shard
 
 
 # SQLite 回收策略：分片以 auto_vacuum=INCREMENTAL 建库（见 build_seed_shard），
@@ -30,32 +30,30 @@ def auto_vacuum_mode(path):
         return 0
 
 
-def reclaim_shard(path):
-    """Return the bytes freed by reclaiming free pages in one shard.
+def reclaim_shard(path, *, check_cancel=None):
+    """Drain the freelist of an incremental shard and return bytes freed.
 
-    Uses PRAGMA incremental_vacuum, which is a no-op unless the database was
-    created with auto_vacuum=INCREMENTAL. Returns 0 when the shard was not
-    built that way, so callers can stay correct on legacy volumes.
+    Legacy shards are left unchanged until they are converted, and a failed
+    reclamation must not prevent the signature update from being published.
     """
     path = Path(path)
-    if not path.is_file():
-        return 0
-    before = path.stat().st_size
     try:
-        # incremental_vacuum is a pragma that rewrites the file, so it must run
-        # outside a transaction. sqlite3's default isolation_level opens one
-        # implicitly, which makes the pragma a silent no-op.
-        conn = sqlite3.connect(path)
-        try:
-            if int(conn.execute("PRAGMA auto_vacuum").fetchone()[0]) != INCREMENTAL_VACUUM:
+        before = path.stat().st_size
+        with write_db(path.resolve().as_uri() + "?mode=rw") as conn:
+            if conn.execute("PRAGMA auto_vacuum").fetchone()[0] != INCREMENTAL_VACUUM:
                 return 0
-            conn.execute("PRAGMA incremental_vacuum")
-            conn.commit()
-        finally:
-            conn.close()
+            # Python's sqlite3 does not drain the result of incremental_vacuum:
+            # one execute can remove only one freelist page. Explicitly step
+            # one page at a time in one transaction to avoid a commit per page.
+            conn.execute("BEGIN IMMEDIATE")
+            free_pages, = conn.execute("PRAGMA freelist_count").fetchone()
+            for page in range(free_pages):
+                if check_cancel is not None and page % 256 == 0:
+                    check_cancel()
+                conn.execute("PRAGMA incremental_vacuum(1)")
+        return max(0, before - path.stat().st_size)
     except (OSError, sqlite3.Error):
         return 0
-    return max(0, before - path.stat().st_size)
 
 
 def convert_to_incremental(path):
@@ -80,6 +78,50 @@ def convert_to_incremental(path):
     if auto_vacuum_mode(path) != INCREMENTAL_VACUUM:
         raise ValueError("could not enable auto_vacuum=INCREMENTAL on %s" % path)
     return True
+
+
+def plan_conversion(root, active=()):
+    """List the databases under a volume that still need the reclaimable layout.
+
+    Generations that are no longer active are listed first. They are the ones
+    that are not being read, so converting them is uncontended; the active
+    generation is converted last, once the traffic that holds it has moved on.
+
+    Every generation matters: a new generation copies its shards out of the
+    active one, and the copy inherits the reclaimable setting, so a generation
+    that is never converted would keep producing generations that cannot shrink.
+    """
+    root = Path(root)
+    versions = root / "versions"
+    if not versions.is_dir():
+        return []
+    active = {value for value in active if value}
+    groups = []
+    for generation in sorted(versions.iterdir()):
+        if not generation.is_dir():
+            continue
+        files = []
+        for family in (EXACT, FUZZY):
+            family_dir = generation / family
+            if not family_dir.is_dir():
+                continue
+            files.extend(sorted(family_dir.glob("*.db")))
+        owners = generation / OWNERS
+        if owners.is_file():
+            files.append(owners)
+        allowlist = generation / WHITE
+        if allowlist.is_file():
+            files.append(allowlist)
+        if files:
+            groups.append((generation.name in active, files))
+    # Retired generations first, the active ones last.
+    groups.sort(key=lambda item: item[0])
+    return [path for _, files in groups for path in files]
+
+
+def needs_conversion(path):
+    """True when a database still uses the default (non-reclaimable) layout."""
+    return auto_vacuum_mode(path) != INCREMENTAL_VACUUM
 
 
 def build_seed_shard(path):
@@ -197,13 +239,12 @@ def copy_seed_black(source, dest, csv_path, scanner):
     for family in (EXACT, FUZZY):
         (dest / family).mkdir()
         for sid in range(256):
-            target = shard(dest, family, sid)
-            copy_db(shard(source, family, sid), target)
-            # The seed is the only place auto_vacuum can still be chosen, so the
-            # volume's shards are converted here. Every later generation copies
-            # these files and inherits the setting, which is what lets the
-            # updater reclaim deleted pages without an out-of-band VACUUM.
-            convert_to_incremental(target)
+            # Copy the seed shard as-is. Converting it to the reclaimable layout
+            # needs a VACUUM, which rewrites the whole file; doing that for all
+            # 512 shards here would make initialization slow and would need room
+            # for the largest shard. The background compactor converts them
+            # afterwards, one at a time, while the volume already serves.
+            copy_db(shard(source, family, sid), shard(dest, family, sid))
     # A representative SHA alone cannot recover shared fuzzy ownership. Load
     # the original seed CSV and verify its exact keys, fuzzy keys and stored
     # representatives against the seed shards before activation.
@@ -386,11 +427,11 @@ def apply_black(source, dest, batch, scanner, *, check_cancel=None):
         # the previous generation) are left alone. This keeps the volume from
         # growing without ever needing an out-of-band VACUUM pass.
         for family, sid in sorted(changed):
-            reclaim_shard(shard(dest, family, sid))
+            reclaim_shard(shard(dest, family, sid), check_cancel=check_cancel)
         # The owners database is rewritten whenever fuzzy ownership changes, so
         # it needs the same treatment as the shards.
         if write_owners:
-            reclaim_shard(dest / OWNERS)
+            reclaim_shard(dest / OWNERS, check_cancel=check_cancel)
     return counts
 
 
