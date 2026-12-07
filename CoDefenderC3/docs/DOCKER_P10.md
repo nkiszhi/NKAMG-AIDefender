@@ -1,6 +1,9 @@
 # p10 Docker 构建 / 运行 / 打包
 
-镜像内默认加载 **33 模型发布包（含 MalGraph 特殊槽位）+ 同目录 fusion_policy.json**，纯 CPU 镜像只打包发布目录中的配套文件，旧 `ensemble.pkl` 仅用于其他镜像或本地回退。入口统一为 `engine.app:app`，默认端口 8000。
+镜像内默认加载 **p10 33 模型（32 视图 + MalGraph）+ top-3 融合**，纯 CPU 生产镜像只打包发布目录中的配套文件，旧 `ensemble.pkl` 仅用于其他镜像或本地回退。
+
+> ⚠️ 当前交付镜像 `codefender-c3:smda-p10-main2` 使用 `published_model/trained_models_runtime.pkl`；
+> main 分支的 `codefender.smda.ini` 指向另一套布局（`trained_models_runtime_mg.pkl` + `published_model/runtime`），不要与本镜像混用。
 
 ## 1. 构建上下文准备
 

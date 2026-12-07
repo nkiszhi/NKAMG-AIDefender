@@ -98,6 +98,12 @@ def run_contract_staged(ns, path, filename, size, ens, expected, include_de, on_
         except Exception as error:
             log.warning('contract-bound D/E extraction failed: %s', error)
     required = [view for view, members in ens.view_groups.items() if members]
+    if not include_de:
+        # The fast channel extracts no D/E features; asking the contract for the
+        # D/E views would fail the key-set check instead of skipping those models.
+        required = [view for view in required
+                    if not any(fid.startswith(("D", "E"))
+                               for fid in contract.feature_contract.view_spec(view)["features"])]
     extracted = {"features": features,
                  "feature_fingerprint": contract.feature_contract.feature_fingerprint}
     views, meta = ns['_extract_views_for_single_sample'](

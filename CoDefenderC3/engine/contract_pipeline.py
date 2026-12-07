@@ -54,6 +54,11 @@ def _prepare_sample(core, pe_path, ens, expected, include_de):
             except Exception:
                 pass  # strict contract validation will skip missing D/E views
         required = [view for view, members in ens.view_groups.items() if members]
+        if not include_de:
+            # Same rule as the staged scan: no D/E features, so no D/E views.
+            required = [view for view in required
+                        if not any(fid.startswith(("D", "E"))
+                                   for fid in contract.feature_contract.view_spec(view)["features"])]
         extracted = {"features": features,
                      "feature_fingerprint": contract.feature_contract.feature_fingerprint}
         views, meta = core._extract_views_for_single_sample(
