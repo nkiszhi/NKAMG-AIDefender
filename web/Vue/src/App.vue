@@ -559,7 +559,7 @@
       </component>
     </section>
 
-    <section v-if="uploadResult" v-show="portalUser ? activePortalPage === 'home' && !portalAnalysisDismissed && !portalSearchActive : true" ref="resultSection" class="results">
+    <section v-if="uploadResult" v-show="portalUser ? activePortalPage === 'home' && !portalAnalysisDismissed && !portalSearchActive : activeToolTab === (uploadResult.hash_search ? 'search' : 'file')" ref="resultSection" class="results">
       <div class="result-head">
         <div>
           <button class="back-button" type="button" @click="returnFromDetection">{{ reportBatchId ? '返回批次' : '返回工作台' }}</button>
@@ -2425,14 +2425,13 @@ async function restoreDetectionTask() {
     const { data } = await apiService.post(`${apiBaseUrl.value}${detectionQueryPath(context)}`, { task_id: taskId }, { timeout: 10000 })
     if (!detectionContextIsCurrent(context)) return
     if (['failed', 'cancelled'].includes(data?.status)) {
-      showDetectionFailure(data)
+      clearSavedTask(context)
       loading.value = false
       return
     }
     if (data?.status === 'completed') {
       clearSavedTask(context)
       loading.value = false
-      setDetectionResult(data.result || {})
       return
     }
   } catch (error) {
