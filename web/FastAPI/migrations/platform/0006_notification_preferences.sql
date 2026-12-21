@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS user_notification_preferences (
+    user_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+    detection_email_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    FOREIGN KEY (user_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

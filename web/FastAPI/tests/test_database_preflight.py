@@ -12,10 +12,10 @@ from app.detection_queue import DetectionTaskStore
 
 class DatabasePreflightTests(unittest.TestCase):
     def test_sha_lookup_does_not_access_model_queue(self):
-        with patch.object(main.sample_repository, 'find_malicious', return_value={'sha256': 'a' * 64, 'source': 'malicious_pe'}), \
+        with patch.object(main, '_query_identity', AsyncMock()), patch.object(main.sample_repository, 'find_malicious', return_value={'sha256': 'a' * 64, 'source': 'malicious_pe'}), \
              patch.object(main, 'task_store') as store, \
              patch.object(main, 'scan_file') as scan:
-            result = asyncio.run(main.sample_by_sha256('a' * 64))
+            result = asyncio.run(main.sample_by_sha256('a' * 64, None))
         self.assertTrue(result['database_hit'])
         store.begin_hash_query.assert_called_once_with('sha256', 'a' * 64)
         store.finish_hash_query.assert_called_once_with(store.begin_hash_query.return_value, 'hit', 'a' * 64, 'malicious_library')
@@ -36,27 +36,30 @@ class DatabasePreflightTests(unittest.TestCase):
         for index in range(capacity):
             store.create(str(index), 'busy', root / str(index), capacity)
         response = Response()
-        with patch.object(main, 'task_store', store), \
+        with patch.object(main, '_query_identity', AsyncMock()), patch.object(main, 'task_store', store), \
              patch.object(main, 'save_upload', AsyncMock(return_value=(sample, info))), \
              patch.object(main.sample_repository, 'find_malicious', return_value=record, side_effect=error) as lookup, \
              patch.object(main, 'scan_file') as scan:
             try:
-                result = asyncio.run(main.detect(response, file=object(), x_detection_id='c' * 32))
+                result = asyncio.run(main._account_detect_file({'user': {'id': 17, 'capabilities': ['detection.file', 'query.sha256']}}, response, object(), 'c' * 32, 'a' * 64))
             except main.HTTPException as exc:
                 result = exc
             lookup.assert_called_once_with(info['sha256'])
             scan.assert_not_called()
         self.assertFalse(sample.exists())
-        self.assertIsNone(store.get('c' * 32))
+        if record:
+            self.assertEqual(store.get('c' * 32)['status'], 'completed')
+        else:
+            self.assertIsNone(store.get('c' * 32))
         return result, response
 
     def test_known_upload_returns_even_when_model_queue_is_full(self):
         with tempfile.TemporaryDirectory() as folder:
             result, response = self.run_upload(folder, record={'sha256': 'a' * 64, 'source': 'malicious_pe', 'name': 'known.exe'})
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(result['database_hit'])
-        self.assertTrue(result['model_skipped'])
-        self.assertEqual(result['detection_mode'], 'sample_database')
+        self.assertTrue(result['result']['database_hit'])
+        self.assertTrue(result['result']['model_skipped'])
+        self.assertEqual(result['result']['detection_mode'], 'sample_database')
 
     def test_database_record_appearing_after_preflight_does_not_archive_duplicate_upload(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -96,11 +99,11 @@ class DatabasePreflightTests(unittest.TestCase):
             info = dict(filename='sample.exe', sha256='a' * 64, is_pe=True, file_size=4)
             store = DetectionTaskStore(root / 'tasks.sqlite3', 3600)
             response = Response()
-            with patch.object(main, 'task_store', store), \
+            with patch.object(main, '_query_identity', AsyncMock()), patch.object(main, 'task_store', store), \
                  patch.object(main, 'save_upload', AsyncMock(return_value=(sample, info))), \
                  patch.object(main.sample_repository, 'find_malicious', return_value=None), \
                  patch.object(main, 'scan_file') as scan:
-                result = asyncio.run(main.detect(response, file=object(), x_detection_id='c' * 32))
+                result = asyncio.run(main._account_detect_file({'user': {'id': 17, 'capabilities': ['detection.file', 'query.sha256']}}, response, object(), 'c' * 32, 'a' * 64))
                 scan.assert_not_called()
             self.assertEqual(response.status_code, 202)
             self.assertEqual(result['status'], 'queued')

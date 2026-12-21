@@ -44,6 +44,7 @@ class SecureTransportTests(unittest.TestCase):
                 'received': await request.body() == b'sample payload',
                 'task_id': request.headers.get('x-detection-id'),
                 'expected_sha256': request.headers.get('x-expected-sha256'),
+                'csrf_token': request.headers.get('x-csrf-token'),
             })
 
         @app.post('/detect/tasks/leave')
@@ -65,6 +66,7 @@ class SecureTransportTests(unittest.TestCase):
         metadata = {
             'x-detection-id': 'a' * 32,
             'x-expected-sha256': 'b' * 64,
+            'x-csrf-token': 'session-csrf-token',
         }
         metadata_nonce = os.urandom(12)
         metadata_sealed = AESGCM(session_key).encrypt(
@@ -97,6 +99,7 @@ class SecureTransportTests(unittest.TestCase):
             'received': True,
             'task_id': 'a' * 32,
             'expected_sha256': 'b' * 64,
+            'csrf_token': 'session-csrf-token',
         })
 
     def test_invalid_tag_rejected(self):

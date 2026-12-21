@@ -15,6 +15,46 @@ from app.file_info import save_upload, UploadStorageFull
 
 
 class QueuePolicyTests(unittest.TestCase):
+    def test_account_queue_survives_page_leave_and_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'tasks.sqlite3'
+            store = DetectionTaskStore(path, 3600)
+            store.create('account-task', 'sample.exe', Path(folder) / 'sample', 10,
+                         sha256='a' * 64, request_source='account', owner_user_id=17)
+            store.leave('account-task')
+            self.assertEqual(store.cancel_abandoned(heartbeat_seconds=-1, leave_seconds=-1), [])
+            reopened = DetectionTaskStore(path, 3600)
+            self.assertEqual(reopened.claim_next()['task_id'], 'account-task')
+            self.assertEqual(reopened.get('account-task')['owner_user_id'], 17)
+
+    def test_account_queue_rejects_missing_owner_and_conflicting_retries(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = DetectionTaskStore(Path(folder) / 'tasks.sqlite3', 3600)
+            args = ('account-task', 'sample.exe', Path(folder) / 'sample', 10)
+            with self.assertRaises(ValueError):
+                store.create(*args, request_source='account')
+            store.create(*args, sha256='a' * 64, request_source='account', owner_user_id=17)
+            store.create(*args, sha256='a' * 64, request_source='account', owner_user_id=17)
+            with self.assertRaises(ValueError):
+                store.create(*args, sha256='a' * 64, request_source='account', owner_user_id=18)
+            with self.assertRaises(ValueError):
+                store.create(*args, sha256='b' * 64, request_source='account', owner_user_id=17)
+            with self.assertRaises(ValueError):
+                store.create(*args, sha256='a' * 64)
+
+    def test_account_result_is_retained_and_scoped_to_owner(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'tasks.sqlite3'
+            store = DetectionTaskStore(path, 60)
+            store.create('account-task', 'sample.exe', Path(folder) / 'sample', 10,
+                         sha256='a' * 64, request_source='account', owner_user_id=17)
+            store.complete('account-task', {'sha256': 'a' * 64})
+            with store._connect() as connection:
+                connection.execute("UPDATE detection_tasks SET updated_at='2000-01-01T00:00:00' WHERE task_id='account-task'")
+            self.assertEqual(store.cleanup(), [])
+            reopened = DetectionTaskStore(path, 60)
+            self.assertEqual(reopened.get_for_owner('account-task', 17)['status'], 'completed')
+            self.assertIsNone(reopened.get_for_owner('account-task', 18))
     def test_leaving_task_is_not_claimed_and_refresh_restores_it(self):
         with tempfile.TemporaryDirectory() as folder:
             store = DetectionTaskStore(Path(folder) / 'tasks.sqlite3', 3600)

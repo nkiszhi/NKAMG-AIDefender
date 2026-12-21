@@ -13,6 +13,7 @@ from app.detection_queue import DetectionTaskStore
 
 SHA = 'a' * 64
 ID = 'b' * 32
+IDENTITY = {'user': {'id': 17, 'capabilities': ['detection.file', 'query.sha256']}}
 
 
 class BrowserPreflightTests(unittest.TestCase):
@@ -28,8 +29,8 @@ class BrowserPreflightTests(unittest.TestCase):
         self.folder.cleanup()
 
     def preflight(self, sha=SHA, task_id=ID):
-        return asyncio.run(main.upload_preflight(
-            main.UploadPreflight(sha256=sha, filename='sample.exe', file_size=4), task_id))
+        return asyncio.run(main._upload_preflight(
+            main.UploadPreflight(sha256=sha, filename='sample.exe', file_size=4), task_id, 17))
 
     def test_hit_has_no_upload_or_model_and_retry_counts_once(self):
         with patch.object(main.sample_repository, 'find_malicious', return_value={'sha256': SHA, 'source': 'malicious_pe'}) as find, \
@@ -55,7 +56,7 @@ class BrowserPreflightTests(unittest.TestCase):
             with patch.object(main, 'save_upload', AsyncMock(return_value=(sample, dict(
                     filename='sample.exe', sha256=SHA, is_pe=True, file_size=4)))), \
                  patch.object(main, 'task_wakeup', asyncio.Event()), patch.object(main, 'scan_file') as scan:
-                result = asyncio.run(main.detect(Response(), object(), ID, SHA))
+                result = asyncio.run(main._account_detect_file(IDENTITY, Response(), object(), ID, SHA))
             scan.assert_not_called()
         self.assertEqual(result['status'], 'queued')
         stats = self.store.detection_summary()
@@ -66,7 +67,7 @@ class BrowserPreflightTests(unittest.TestCase):
         with patch.object(main, 'save_upload', AsyncMock(return_value=(sample, {'sha256': 'c'*64}))), \
              patch.object(main.sample_repository, 'find_malicious') as find, patch.object(main, 'scan_file') as scan:
             with self.assertRaises(main.HTTPException) as caught:
-                asyncio.run(main.detect(Response(), object(), ID, SHA))
+                asyncio.run(main._account_detect_file(IDENTITY, Response(), object(), ID, SHA))
         self.assertEqual(caught.exception.status_code, 409)
         find.assert_not_called(); scan.assert_not_called()
         self.assertFalse(sample.exists())
@@ -83,16 +84,15 @@ class BrowserPreflightTests(unittest.TestCase):
         with self.assertRaises(main.HTTPException) as caught: self.preflight('c'*64)
         self.assertEqual(caught.exception.status_code, 409)
         with self.assertRaises(main.HTTPException) as caught:
-            asyncio.run(main.detect(Response(), object(), ID, 'c'*64))
+            asyncio.run(main._account_detect_file(IDENTITY, Response(), object(), ID, 'c'*64))
         self.assertEqual(caught.exception.status_code, 409)
 
-    def test_expired_result_cannot_be_recounted(self):
+    def test_account_result_survives_cleanup_without_recounting(self):
         with patch.object(main.sample_repository, 'find_malicious', return_value={'sha256': SHA}): self.preflight()
         with self.store._connect() as cn:
             cn.execute("UPDATE detection_tasks SET updated_at='2000-01-01T00:00:00'")
         self.store.cleanup()
-        with self.assertRaises(main.HTTPException) as caught: self.preflight()
-        self.assertEqual(caught.exception.status_code, 409)
+        self.assertFalse(self.preflight()['upload_required'])
         self.assertEqual(self.store.detection_summary()['received_total'], 1)
 
     def test_invalid_metadata_is_rejected(self):
@@ -105,7 +105,7 @@ class BrowserPreflightTests(unittest.TestCase):
     def test_preflight_hit_survives_later_multipart_retry_without_saving(self):
         with patch.object(main.sample_repository, 'find_malicious', return_value={'sha256': SHA}): self.preflight()
         with patch.object(main, 'save_upload') as save:
-            result = asyncio.run(main.detect(Response(), object(), ID, SHA))
+            result = asyncio.run(main._account_detect_file(IDENTITY, Response(), object(), ID, SHA))
         save.assert_not_called()
         self.assertEqual(result['status'], 'completed')
         self.assertEqual(self.store.detection_summary()['received_total'], 1)
@@ -125,7 +125,8 @@ class BrowserPreflightTests(unittest.TestCase):
             status = next(m['status'] for m in sent if m['type']=='http.response.start')
             body = b''.join(m.get('body',b'') for m in sent if m['type']=='http.response.body')
             return status,json.loads(body)
-        with patch.object(main.sample_repository,'find_malicious',return_value={'sha256':SHA}):
+        with patch.object(main.sample_repository,'find_malicious',return_value={'sha256':SHA}), \
+             patch.object(main, '_account_identity', AsyncMock(return_value=IDENTITY)):
             status,body = asyncio.run(request(dict(sha256=SHA,filename='s.exe',file_size=4)))
         self.assertEqual(status,200)
         self.assertFalse(body['upload_required'])

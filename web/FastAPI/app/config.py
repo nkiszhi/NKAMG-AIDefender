@@ -88,6 +88,9 @@ class Settings:
             raise ValueError('开发诊断接口仅支持上传，请将 codefender.scan_endpoint 留空')
         self.docker_container_name = self._get("docker", "container_name", "").strip()
         self.docker_container_upload_dir = self._get("docker", "container_upload_dir", "/codefender_uploads").strip()
+        self.batch_directory_enabled = self._get('codefender', 'batch_directory_enabled', 'false').strip().lower() in ('true', '1', 'yes', 'on')
+        if self.batch_directory_enabled and (len(self.codefender_api_bases) != 1 or not self.docker_container_name):
+            raise ValueError('目录批量检测需配置一个模型服务地址及其本地 Docker 容器')
         if self.max_concurrent_scans > len(self.codefender_api_bases):
             raise ValueError('并行检测需要独立模型服务地址：请为每个运行槽配置一个 codefender.api_bases 地址')
         if len(self.codefender_api_bases) > 1 and self.codefender_scan_endpoint:
@@ -107,6 +110,9 @@ class Settings:
         self.benign_dbs = self._get_list("mysql", "benign_dbs", ["benign_elf", "benign_pe", "benign_others"])
         self.mysql_stats_db = self._get("mysql", "db_stats", "sample_stats").strip()
         self.mysql_domain_db = self._get("mysql", "db_domain", "domain").strip()
+        self.stats_replica_user = self._get("stats_replica", "user", "").strip()
+        self.stats_replica_password = os.environ.get("AIDEFENDER_STATS_REPLICA_PASSWORD", "")
+        self.stats_replica_port = self._getint("stats_replica", "port", 3307)
         self.domain_stats_mode = self._get('mysql', 'domain_stats_mode', 'legacy').strip()
         if self.domain_stats_mode not in ('legacy', 'snapshot'):
             raise ValueError('mysql.domain_stats_mode 必须为 legacy 或 snapshot')
@@ -125,6 +131,16 @@ class Settings:
             self._get("paths", "aidpe_sample_root", "FastAPI/web_upload_samples"),
             "FastAPI/web_upload_samples",
         )
+        self.apt_sample_root = _as_path(
+            os.environ.get("AIDEFENDER_APT_SAMPLE_ROOT", self._get("paths", "apt_sample_root", "FastAPI/apt_samples")),
+            "FastAPI/apt_samples",
+        )
+        self.apt_daily_file_limit = max(1, int(os.environ.get(
+            "AIDEFENDER_APT_DAILY_FILE_LIMIT", self._get("apt", "daily_file_limit", "500")
+        )))
+        self.apt_daily_byte_limit = max(1, int(os.environ.get(
+            "AIDEFENDER_APT_DAILY_BYTE_LIMIT", self._get("apt", "daily_byte_limit", str(2 * 1024 ** 3))
+        )))
 
     def _get(self, section: str, option: str, default: str) -> str:
         env_name = f"CODEFENDER_{section}_{option}".upper()

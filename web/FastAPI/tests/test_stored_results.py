@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import main
 from app.codefender_client import DEFAULT_MODEL_NAMES
@@ -106,14 +106,14 @@ class SavedModelResults(unittest.TestCase):
         r = record(MalConv={'result': 'Malicious', 'probability': .9}, codefender_result={'result': 'Benign', 'probability': .1})
         with tempfile.TemporaryDirectory() as folder:
             store = DetectionTaskStore(Path(folder) / 'tasks.sqlite3', 60)
-            with patch.object(main, 'task_store', store), patch.object(main, 'scan_file') as scan, \
+            with patch.object(main, '_query_identity', AsyncMock()), patch.object(main, 'task_store', store), patch.object(main, 'scan_file') as scan, \
                  patch.object(main.sample_repository, 'find_malicious', return_value=r), \
                  patch.object(main.sample_repository, 'find_by_hash', return_value=r):
-                direct = asyncio.run(main.sample_by_sha256(SHA))
-                search = asyncio.run(main.search_sample_hash(SHA))
+                direct = asyncio.run(main.sample_by_sha256(SHA, None))
+                search = asyncio.run(main._search_sample_hash(SHA))
                 info = {'filename': 'fixture.exe', 'file_size': 1, 'file_type': 'exe64', 'is_pe': True, 'pe_info': {}, 'query_result': {}, 'sha256': SHA, 'md5': ''}
                 uploaded, error = asyncio.run(main._lookup_uploaded_sample(info))
-                preflight = asyncio.run(main.upload_preflight(main.UploadPreflight(sha256=SHA, filename='fixture.exe', file_size=1), '1' * 32))['result']
+                preflight = asyncio.run(main._upload_preflight(main.UploadPreflight(sha256=SHA, filename='fixture.exe', file_size=1), '1' * 32, 17))['result']
                 for result in (direct, search, uploaded, preflight):
                     self.assertEqual(result['verdict'], 'Malicious')
                     self.assertEqual(result['exe_result']['MalConv']['probability'], .9)
@@ -127,7 +127,7 @@ class SavedModelResults(unittest.TestCase):
         repo = SampleRepository(SimpleNamespace(pe_lookup_db='AIDefender_PE'))
         with patch.object(main, 'sample_repository', repo), patch.object(main, 'task_store') as store:
             with self.assertRaises(main.HTTPException) as error:
-                asyncio.run(main.search_sample_hash('3:abc:def'))
+                asyncio.run(main._search_sample_hash('3:abc:def'))
         self.assertEqual(error.exception.status_code, 422)
         store.begin_hash_query.assert_not_called()
 

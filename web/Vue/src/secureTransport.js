@@ -82,7 +82,7 @@ function apiPath(config) {
 
 async function protectSensitiveHeaders(headers, sessionKey, method, path) {
   const metadata = {}
-  for (const name of ['X-Detection-ID', 'X-Expected-SHA256', 'X-Client-ID']) {
+  for (const name of ['Authorization', 'X-Detection-ID', 'X-Expected-SHA256', 'X-Client-ID', 'X-CSRF-Token']) {
     const value = typeof headers.get === 'function' ? headers.get(name) : headers[name]
     if (value == null) continue
     metadata[name.toLowerCase()] = String(value)
@@ -106,7 +106,7 @@ async function protectSensitiveHeaders(headers, sessionKey, method, path) {
 
 function isSensitive(config) {
   const path = apiPath(config)
-  return /^\/(?:detect(?:\/|$)|api\/v1\/detect(?:\/|$)|sample-search(?:\/|$)|dga\/predict(?:\/|$)|url(?:\/|$))/.test(path)
+  return /^\/(?:detection-stats$|detect(?:\/|$)|api\/v1\/detect(?:\/|$)|api\/v2\/detect(?:\/|$)|samples(?:\/|$)|sample-search(?:\/|$)|dga\/predict(?:\/|$)|url(?:\/|$))/.test(path)
 }
 
 async function loadServerPublicKey(baseUrl) {
