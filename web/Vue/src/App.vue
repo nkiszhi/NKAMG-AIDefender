@@ -1,6 +1,6 @@
 <template>
-  <main class="page-shell">
-    <section class="header">
+  <main class="page-shell" :class="{ 'portal-mode': portalUser }">
+    <section v-if="!portalUser" class="header">
       <div class="brand-lockup">
         <div class="brand-mark" aria-hidden="true"><img src="/nkamg-logo.png" alt="NKAMG-AIDefender" /></div>
         <div class="brand-copy">
@@ -13,14 +13,407 @@
           <i></i>
           {{ checkingModels ? '正在检查模型服务' : serviceStatus(modelService) }}
         </span>
+        <div class="portal-account-actions">
+          <template v-if="!portalUser">
+            <button class="portal-link-button" type="button" @click="openPortalAuth('login')">登录</button>
+            <button class="portal-primary-button" type="button" @click="openPortalAuth('register')">注册</button>
+          </template>
+          <template v-else>
+            <button class="portal-account-button" type="button" @click="portalMenuOpen = !portalMenuOpen">
+              <span class="portal-avatar">{{ portalUser.name.slice(0, 1) }}</span>{{ portalUser.name }}
+            </button>
+            <div v-if="portalMenuOpen" class="portal-account-menu">
+              <button type="button" @click="openPortalKeys">API Key 管理</button>
+              <button type="button" @click="leavePortalDemo">退出登录</button>
+            </div>
+          </template>
+        </div>
       </div>
     </section>
 
-    <section class="workbench">
+    <header v-if="portalUser" class="portal-topbar">
+      <a class="portal-topbar-brand" href="#" aria-label="AIDefender 搜索首页" @click.prevent="activePortalPage = 'home'">
+        <img src="/nkamg-logo.png" alt="" /><span>NKAMG-AIDefender</span>
+      </a>
+      <div class="portal-topbar-actions">
+        <button type="button" title="通知" aria-label="通知"><el-icon aria-hidden="true"><Bell /></el-icon></button>
+        <button type="button" title="社区讨论" aria-label="社区讨论" @click="activePortalPage = 'community'"><el-icon aria-hidden="true"><ChatDotRound /></el-icon></button>
+        <button type="button" title="API 使用说明" aria-label="API 使用说明" @click="activePortalPage = 'api-docs'"><el-icon aria-hidden="true"><Document /></el-icon></button>
+        <button class="portal-topbar-user" type="button" aria-label="账号菜单" :aria-expanded="portalMenuOpen" @click="portalMenuOpen = !portalMenuOpen"><span>{{ portalUser.name.slice(0, 1) }}</span>{{ portalUser.name }}</button>
+        <div v-if="portalMenuOpen" class="portal-account-menu"><button type="button" @click="openPersonalPage('profile')">个人资料</button><button type="button" @click="openPersonalPage('comments')">我的评论</button><button type="button" @click="openPortalKeys">API Key 管理</button><button type="button" @click="leavePortalDemo">退出登录</button></div>
+      </div>
+    </header>
+
+    <p v-if="portalSessionNotice" class="portal-inline-note" role="alert">{{ portalSessionNotice }}</p>
+    <aside v-if="portalUser" class="portal-sidebar" :class="{ expanded: sidebarExpanded }" @mouseenter="sidebarExpanded = true" @mouseleave="sidebarExpanded = false">
+      <div class="portal-sidebar-role"><span>{{ portalRoleLabel.slice(0, 1) }}</span><b>{{ portalRoleLabel }}</b></div>
+      <div class="portal-sidebar-group">
+        <button type="button" :class="{ active: activePortalPage === 'home' }" @click="activePortalPage = 'home'" aria-label="威胁搜索"><el-icon class="portal-nav-icon" aria-hidden="true"><Search /></el-icon><span>威胁搜索</span></button>
+        <button type="button" :class="{ active: activePortalPage === 'tasks' }" @click="activePortalPage = 'tasks'" aria-label="任务中心"><el-icon class="portal-nav-icon" aria-hidden="true"><List /></el-icon><span>任务中心</span></button>
+      </div>
+      <div class="portal-sidebar-label">工作区</div>
+      <div class="portal-sidebar-group">
+        <button type="button" :class="{ active: activePortalPage === 'community' }" @click="activePortalPage = 'community'" aria-label="社区讨论"><el-icon class="portal-nav-icon" aria-hidden="true"><ChatDotRound /></el-icon><span>社区讨论</span></button>
+        <button type="button" :class="{ active: activePortalPage === 'api-keys' }" @click="openPortalKeys" aria-label="API Key 与用量"><el-icon class="portal-nav-icon" aria-hidden="true"><Key /></el-icon><span>API Key 与用量</span></button>
+        <button type="button" :class="{ active: activePortalPage === 'api-docs' }" @click="activePortalPage = 'api-docs'" aria-label="API 使用说明"><el-icon class="portal-nav-icon" aria-hidden="true"><Document /></el-icon><span>API 使用说明</span></button>
+      </div>
+      <div v-if="portalRole === 'admin'" class="portal-sidebar-label">管理</div>
+      <div v-if="portalRole === 'admin'" class="portal-sidebar-group"><button type="button" :class="{ active: activePortalPage === 'admin' }" @click="activePortalPage = 'admin'" aria-label="平台管理"><el-icon class="portal-nav-icon" aria-hidden="true"><Setting /></el-icon><span>平台管理</span></button></div>
+    </aside>
+
+    <AiAssistant v-if="portalUser && portalCanSeeAi" v-model:open="aiAssistantOpen" :sample-sha="aiSampleSha" :csrf-token="portalSession?.csrf_token || ''" @clear-sample="aiSampleSha = ''" />
+
+    <section v-if="portalUser && activePortalPage === 'sample-report'" class="portal-search-dashboard sample-report-page">
+      <button class="sample-report-back" type="button" @click="returnToSearch">← 返回搜索结果</button>
+      <div v-if="sampleDetailLoading" class="sample-report-load-state" role="status"><i class="sample-report-spinner" aria-hidden="true"></i>正在读取样本摘要…</div>
+      <div v-if="sampleDetailMessage" class="sample-report-load-state is-error" role="alert">{{ sampleDetailMessage }}<button type="button" @click="openSampleReport(sampleDetail.sample.sha256, { updateHistory: false })">重试摘要</button></div>
+      <template v-if="sampleDetail">
+        <header class="sample-report-header">
+          <div class="sample-detection-ring" :style="vendorRingStyle" :aria-label="`安全厂商检出 ${sampleReportStats.malicious ?? '未知'}，总数 ${vendorTotal}`"><div><strong>{{ sampleReportStats.malicious ?? '—' }}</strong><span>/ {{ vendorTotal }}</span></div></div>
+          <div class="sample-report-identity">
+            <h1>{{ sampleDetail.sample.names?.slice(-1)[0] || '样本分析报告' }}</h1>
+            <code>{{ sampleDetail.sample.sha256 }}</code>
+            <p>{{ sampleDetail.sample.file_type || '文件类型待读取' }}<template v-if="sampleDetail.sample.file_size != null"> · {{ formatNumber(sampleDetail.sample.file_size) }} bytes</template></p>
+          </div>
+          <button v-if="portalCanSeeAi" class="portal-primary-button sample-ai-button" type="button" @click="openAiAssistant(sampleDetail.sample.sha256)">✦ 询问助手</button>
+          <div class="sample-report-verdict"><span>安全厂商检测</span><small>检出 {{ sampleReportStats.malicious ?? '—' }} · 可疑 {{ sampleReportStats.suspicious ?? '—' }} · 未检出 {{ sampleReportStats.undetected ?? '—' }}</small></div>
+        </header>
+        <nav class="sample-report-tabs" aria-label="样本报告栏目"><button v-for="tab in sampleReportTabs" :key="tab.key" type="button" :class="{ active: activeSampleReportTab === tab.key }" @click="selectSampleReportTab(tab.key)">{{ tab.label }}<span v-if="tab.key === 'community' && sampleCommunityTotal !== null" class="sample-tab-count">{{ sampleCommunityTotal }}</span></button></nav>
+        <section v-if="activeSampleReportTab === 'detection'" class="sample-report-panel">
+          <h2>安全厂商检测结果</h2>
+          <p v-if="fileAttributes.popular_threat_classification?.suggested_threat_label" class="sample-threat-label">{{ fileAttributes.popular_threat_classification.suggested_threat_label }}</p>
+          <SampleReportStatus :report="fileReport" label="检测报告" @load="loadReport('file')" />
+          <p v-if="!sampleDetailLoading && !sampleDetailMessage && (!fileReport || fileReport.load_state === 'loaded') && !vendorFindings.length" class="sample-detail-note">当前记录没有逐家安全厂商的检测结果。</p>
+          <div class="sample-vendor-heading"><span>检测引擎</span><span>结果</span><span>检测引擎</span><span>结果</span></div>
+          <div class="sample-vendor-list">
+            <div v-for="finding in vendorFindings" :key="finding.engine">
+              <b>{{ finding.engine }}</b><span :class="finding.category"><i class="sample-finding-icon" aria-hidden="true">{{ ['malicious', 'suspicious'].includes(finding.category) ? '!' : ['undetected', 'harmless'].includes(finding.category) ? '✓' : '–' }}</i><strong>{{ finding.result || finding.status }}</strong></span>
+            </div>
+          </div>
+          <h3>样本标签</h3><div class="sample-report-tags"><span v-for="tag in sampleDetail.sample.tags || []" :key="tag">{{ tag }}</span><span v-if="!sampleDetail.sample.tags?.length">暂无标签</span></div>
+          <section v-if="sandboxVerdicts.length" class="sample-property-section">
+            <h3>沙箱判定（VirusTotal 归档） <span class="sample-section-count">{{ sandboxVerdicts.length }}</span></h3>
+            <div class="sample-pe-table-wrap" tabindex="0" aria-label="沙箱判定，可横向滚动">
+              <table class="sample-pe-table">
+                <thead><tr><th>沙箱</th><th>判定</th><th>分类</th><th>威胁名称</th><th>置信值</th></tr></thead>
+                <tbody><tr v-for="(verdict, index) in sandboxVerdicts" :key="index">
+                  <td>{{ verdict.name }}</td><td>{{ verdict.category || '—' }}</td>
+                  <td>{{ verdict.classification || '—' }}</td><td>{{ verdict.malwareNames || '—' }}</td>
+                  <td>{{ verdict.confidence ?? '—' }}</td>
+                </tr></tbody>
+              </table>
+            </div>
+          </section>
+          <section v-if="sampleAlertGroups.length" class="sample-property-section">
+            <h3>规则告警（VirusTotal 归档）</h3>
+            <details v-for="group in sampleAlertGroups" :key="group.label" class="sample-pe-import">
+              <summary>{{ group.label }} <span>{{ group.alerts.length }} 条</span></summary>
+              <div class="sample-pe-table-wrap" tabindex="0" :aria-label="group.label + ' 告警，可横向滚动'">
+                <table class="sample-pe-table">
+                  <thead><tr><th>规则</th><th>来源</th><th>级别</th><th>说明</th></tr></thead>
+                  <tbody><tr v-for="(alert, index) in group.alerts" :key="index">
+                    <td>{{ alert.title }}</td><td>{{ alert.source || '—' }}</td>
+                    <td>{{ alert.severity || '—' }}</td><td>{{ alert.description || '—' }}</td>
+                  </tr></tbody>
+                </table>
+              </div>
+            </details>
+          </section>
+        </section>
+        <section v-else-if="activeSampleReportTab === 'details'" class="sample-report-panel">
+          <SampleReportStatus :report="fileReport" label="文件报告" @load="loadReport('file')" />
+          <p class="sample-detail-note">此处整理展示常用文件字段。完整报告正文可在“行为分析与原始报告”中展开查看。</p>
+          <section v-for="section in samplePropertySections" :key="section.title" class="sample-property-section">
+            <h2>{{ section.title }}</h2>
+            <dl class="sample-report-properties">
+              <template v-for="item in section.items" :key="item.label">
+                <dt>{{ item.label }}</dt>
+                <dd :class="{ 'is-fingerprint': section.title === '文件指纹' }">{{ item.value }}</dd>
+              </template>
+            </dl>
+          </section>
+          <section v-if="sampleNames.length" class="sample-property-section">
+            <h2>文件名称 <span class="sample-section-count">{{ sampleNames.length }}</span></h2>
+            <ul class="sample-name-list"><li v-for="name in sampleNames" :key="name">{{ name }}</li></ul>
+          </section>
+          <section v-if="peSections.length" class="sample-property-section">
+            <h2>PE 节表 <span class="sample-section-count">{{ peSections.length }}</span></h2>
+            <div class="sample-pe-table-wrap" tabindex="0" aria-label="PE 节表，可横向滚动">
+              <table class="sample-pe-table">
+                <thead><tr><th>名称</th><th>虚拟地址</th><th>虚拟大小</th><th>原始大小</th><th>熵</th><th>权限</th><th>MD5</th><th>Chi²</th></tr></thead>
+                <tbody><tr v-for="(section, index) in peSections" :key="index">
+                  <td>{{ section.name ?? '—' }}</td><td>{{ section.virtual_address ?? '—' }}</td><td>{{ section.virtual_size ?? '—' }}</td><td>{{ section.raw_size ?? '—' }}</td><td>{{ section.entropy ?? '—' }}</td><td>{{ section.flags ?? '—' }}</td><td><code>{{ section.md5 ?? '—' }}</code></td><td>{{ section.chi2 ?? '—' }}</td>
+                </tr></tbody>
+              </table>
+            </div>
+          </section>
+          <section v-if="peImports.length" class="sample-property-section">
+            <h2>导入库 <span class="sample-section-count">{{ peImports.length }}</span></h2>
+            <details v-for="(library, index) in peImports" :key="index" class="sample-pe-import">
+              <summary>{{ library.library_name || '未提供库名' }} <span v-if="Array.isArray(library.imported_functions)">{{ library.imported_functions.length }} 个函数</span></summary>
+              <ul v-if="library.imported_functions?.length" class="sample-name-list"><li v-for="(name, functionIndex) in library.imported_functions" :key="functionIndex"><code>{{ name }}</code></li></ul>
+              <p v-else class="sample-detail-note">报告未提供导入函数。</p>
+            </details>
+          </section>
+          <section v-if="peResourceTypes.length || peResources.length" class="sample-property-section">
+            <h2>PE 资源</h2>
+            <dl v-if="peResourceTypes.length" class="sample-report-properties"><template v-for="item in peResourceTypes" :key="item.type"><dt>{{ item.type }}</dt><dd>{{ item.count }}</dd></template></dl>
+            <details v-if="peResources.length" class="sample-pe-import">
+              <summary>资源明细 <span>{{ peResources.length }} 条</span></summary>
+              <div class="sample-pe-table-wrap" tabindex="0" aria-label="PE 资源明细，可横向滚动">
+                <table class="sample-pe-table">
+                  <thead><tr><th>资源类型</th><th>语言</th><th>文件类型</th><th>熵</th><th>Chi²</th><th>SHA256</th></tr></thead>
+                  <tbody><tr v-for="(resource, index) in peResources" :key="index"><td>{{ resource.type ?? '—' }}</td><td>{{ resource.lang ?? '—' }}</td><td>{{ resource.filetype ?? '—' }}</td><td>{{ resource.entropy ?? '—' }}</td><td>{{ resource.chi2 ?? '—' }}</td><td><code>{{ resource.sha256 ?? '—' }}</code></td></tr></tbody>
+                </table>
+              </div>
+            </details>
+          </section>
+        </section>
+        <section v-else-if="activeSampleReportTab === 'relations'" class="sample-report-panel">
+          <SampleRelations :key="sampleDetail.sample.sha256" :iocs="sampleDetail.sample.iocs" :report="behaviorReport" :file-report="fileReport" @load="loadReport('behavior')" @load-file="loadReport('file')" />
+        </section>
+        <section v-else-if="activeSampleReportTab === 'community'" class="sample-report-panel">
+          <SampleCommunity :key="sampleDetail.sample.sha256" :sha256="sampleDetail.sample.sha256" :csrf-token="portalSession?.csrf_token || ''" @total="sampleCommunityTotal = $event" />
+        </section>
+        <section v-else-if="activeSampleReportTab === 'behavior'" class="sample-report-panel">
+          <h2>行为分析与原始报告</h2>
+          <p class="sample-detail-note">行为摘要按常见字段整理。各报告原始 JSON 可在下方对应报告卡片中展开查看。</p>
+          <div class="sample-report-list">
+            <article v-for="report in sampleDetail.reports" :key="report.report_type" class="sample-report-card">
+              <div><h3>{{ reportTypeLabel(report.report_type) }}</h3><span v-if="report.file_size">{{ formatNumber(report.file_size) }} bytes</span></div>
+              <SampleReportStatus :report="report" :label="reportTypeLabel(report.report_type)" @load="loadReport(report.report_type)" />
+              <details v-if="report.load_state === 'loaded'"><summary>查看报告正文</summary><pre>{{ formatReport(report.raw_content) }}</pre></details>
+            </article>
+          </div>
+          <section v-if="behaviorEvidenceSections.length" class="sample-detail-behavior"><h3>行为摘要与进程树</h3><div class="sample-behavior-sections"><details v-for="(section, index) in behaviorEvidenceSections" :key="section.label" :open="index === 0"><summary>{{ section.label }} <span>{{ section.events.length }} 条</span></summary><ol><li v-for="(event, eventIndex) in section.events" :key="eventIndex">{{ behaviorEvidenceLabel(event) }}</li></ol></details></div></section>
+          <section v-if="sampleAttackSources.length" class="sample-detail-attack">
+            <h3>ATT&CK 战术与技术</h3>
+            <div class="sample-behavior-sections">
+              <details v-for="source in sampleAttackSources" :key="source.name">
+                <summary>{{ source.name }} <span>{{ source.tactics.length }} 项战术</span></summary>
+                <section v-for="(tactic, index) in source.tactics" :key="index">
+                  <h4>{{ tactic.id }} {{ tactic.name }}</h4>
+                  <div class="sample-detail-attack-list">
+                    <span v-for="(technique, index) in tactic.techniques" :key="index"><b>{{ technique.id }}</b> {{ technique.name }}</span>
+                  </div>
+                </section>
+              </details>
+            </div>
+          </section>
+          <section v-else-if="sampleDetail.sample.attack?.length" class="sample-detail-attack"><h3>ATT&CK 技术</h3><div class="sample-detail-attack-list"><span v-for="technique in sampleDetail.sample.attack" :key="technique.id"><b>{{ technique.id }}</b> {{ technique.name || '报告未提供名称' }}</span></div></section>
+        </section>
+      </template>
+      <section v-else-if="communityOnlyMode" class="sample-report-panel sample-community-only">
+        <h1>样本社区</h1>
+        <p>当前账号可以查看并参与此样本讨论，完整样本报告需要公共溯源权限。</p>
+        <SampleCommunity :key="communitySampleSha" :sha256="communitySampleSha" :csrf-token="portalSession?.csrf_token || ''" />
+      </section>
+    </section>
+
+    <section v-if="portalUser && activePortalPage === 'home' && !portalAnalysisVisible" class="portal-search-dashboard">
+      <div class="portal-welcome"><span class="eyebrow">NKAMG · 南开大学反病毒实验室</span><h1>威胁情报搜索</h1><p>{{ portalRole === 'user' ? '查询样本、URL 和 SHA256，或选择文件进行检测。' : '文件、哈希、URL、IOC 与威胁情报，从一个入口开始。' }}</p></div>
+      <form class="portal-search-box" role="search" @submit.prevent="submitPortalSearch">
+        <el-icon><Search /></el-icon><input ref="portalSearchInput" v-model="portalSearchQuery" type="search" :placeholder="portalRole === 'user' ? '搜索样本、URL 或 SHA256' : '搜索 SHA256、文件名、URL、域名、IP、CVE、ATT&CK 或威胁线索'" aria-label="威胁搜索" @input="clearPortalSearchResult" />
+        <button v-if="portalRole !== 'user'" class="portal-search-filters" type="button" aria-label="打开组合搜索条件" @click="searchBuilderOpen = !searchBuilderOpen">☷</button>
+        <details v-if="portalCanBatch" ref="searchUploadMenu" class="portal-search-upload"
+          @keydown.esc.stop="closeSearchUploadMenu(true)" @focusout="leaveSearchUploadMenu">
+          <summary class="portal-file-search" aria-label="上传文件或文件夹">上传</summary>
+          <div class="portal-search-upload-options">
+            <button type="button" @click="chooseSearchUpload('files')">选择文件</button>
+            <button type="button" @click="chooseSearchUpload('folder')">选择文件夹</button>
+          </div>
+        </details>
+        <button v-else type="button" class="portal-file-search" @click="selectSearchFile">选择文件</button>
+        <button type="submit" class="portal-submit-search" :disabled="portalSearchLoading">{{ portalDetectedQueryType.key === 'url' ? 'URL DGA 检测' : '搜索' }}</button>
+      </form>
+      <BatchDetection v-if="portalCanBatch" ref="searchBatchUpload" :key="portalSession.user.id" mode="upload"
+        :api="apiService" :base-url="apiBaseUrl" :csrf-token="portalSession.csrf_token" :max-size="maxUploadSize"
+        @open-batch="openBatchTasks" @single-file="uploadFile" />
+      <div v-if="portalSearchQuery.trim()" class="portal-search-detection" aria-live="polite"><span>自动识别</span><strong>{{ portalDetectedQueryType.label }}</strong></div>
+      <button v-if="portalCanTrace && portalDetectedQueryType.key === 'url'" class="portal-link-button" type="button" @click="submitPortalSearch({ lookupUrl: true })">查询 URL 情报</button>
+      <button v-if="portalCanTrace && portalDetectedQueryType.key === 'domain'" class="portal-link-button" type="button" @click="detectPortalUrl(portalSearchQuery.trim())">URL DGA 检测</button>
+      <div v-if="portalRole !== 'user' && searchBuilderOpen" class="portal-search-builder"><label>时间范围<select v-model="portalFilters.time"><option>任意时间</option><option>最近 7 天</option><option>最近 30 天</option><option>最近一年</option></select></label><label>威胁判定<select v-model="portalFilters.verdict"><option>全部判定</option><option>恶意</option><option>可疑</option><option>良性</option></select></label><label>数据类型<select v-model="portalFilters.source"><option>全部来源</option><option>样本报告</option><option>URL 情报</option><option>社区线索</option></select></label><button type="button" @click="submitPortalSearch">应用条件</button></div>
+      <p v-if="portalSearchMessage" class="portal-search-message" role="status">{{ portalSearchMessage }}</p>
+
+      <div class="portal-dashboard-heading"><div><span class="eyebrow">{{ portalRole === 'user' ? 'YOUR WORKSPACE' : 'THREAT LANDSCAPE' }}</span><h2>{{ portalRole === 'user' ? '个人工作区' : '威胁态势概览' }}</h2></div><span class="portal-dashboard-date">{{ portalRoleLabel }} · 本地测试环境</span></div>
+      <div class="portal-overview-grid" :class="{ 'portal-overview-admin': portalRole === 'admin' }">
+        <article class="portal-overview-card"><span>恶意样本</span><strong>{{ stats.samples?.malicious_total != null ? formatNumber(stats.samples.malicious_total) : '—' }}</strong><small>{{ stats.samples?.malicious_total != null ? '样本库累计记录' : stats.reason }}</small></article>
+        <article class="portal-overview-card"><span>恶意域名情报</span><strong>{{ stats.domains?.total != null ? formatNumber(stats.domains.total) : '—' }}</strong><small>{{ stats.domains?.total != null ? '域名情报累计记录' : stats.reason }}</small></article>
+        <article class="portal-overview-card"><span>样本检测引擎</span><strong>33 <small>模型</small></strong><small>{{ checkingModels ? '正在核验服务状态' : serviceStatus(modelService) }}</small></article>
+        <article class="portal-overview-card">
+          <span>URL DGA 检测</span><strong>{{ urlDgaModelCount }} <small>模型</small></strong><small>分析域名的 DGA 特征</small>
+        </article>
+        <article v-if="portalRole === 'admin'" class="portal-overview-card"><span>平台管理</span><strong>账号与角色</strong><small>查看真实注册账号</small><button type="button" @click="activePortalPage = 'admin'">进入管理面板 →</button></article>
+      </div>
+      <div class="portal-home-columns"><article class="portal-home-panel"><div class="portal-panel-heading"><div><span class="eyebrow">PERSONAL TASKS</span><h3>查询与检测记录</h3></div><button type="button" @click="activePortalPage = 'tasks'">查看个人记录 →</button></div>
+        <p v-if="portalTasksError || portalDetectionError" class="portal-auth-error" role="alert">{{ portalTasksError || portalDetectionError }}<button type="button" class="portal-account-button" @click="refreshHomeTasks">重试</button></p>
+        <p v-if="portalTasksLoading || portalDetectionLoading" class="portal-task-empty" role="status">正在读取最近记录…</p>
+        <div v-else-if="homeTaskRows.length" class="portal-home-task-list">
+          <article v-for="task in homeTaskRows" :key="`${task.kind}-${task.task_id || task.id}`" class="portal-home-task-row">
+            <div class="portal-home-task-identity"><strong :title="task.filename || task.subject">{{ task.kind === 'detection' ? task.filename || task.sha256 : task.subject }}</strong><small>{{ task.kind === 'detection' ? '文件检测' : '情报搜索' }} · {{ formatTaskTime(task.created_at, task.kind) }}</small></div>
+            <span class="portal-task-status" :class="`status-${task.status}`"><i></i>{{ detectionStatusLabel(task.status) }}</span>
+            <button type="button" :disabled="loading" @click="task.kind === 'detection' ? openDetectionTask(task) : reopenTaskSearch(task)">{{ task.kind === 'detection' ? '查看报告' : '重新查询' }} →</button>
+          </article>
+        </div>
+        <p v-else-if="!portalTasksError && !portalDetectionError" class="portal-task-empty">暂无记录，从上方开始一次查询或检测。</p>
+      </article>
+        <aside class="portal-home-panel portal-quick-panel">
+          <span class="eyebrow">QUICK ACCESS</span><h3>常用入口</h3>
+          <button type="button" @click="openPortalKeys"><el-icon aria-hidden="true"><Key /></el-icon><span><b>API Key 与用量</b><small>查看专属 Key 和当前接入状态</small></span><strong aria-hidden="true">›</strong></button>
+          <button type="button" @click="activePortalPage = 'api-docs'"><el-icon aria-hidden="true"><Document /></el-icon><span><b>API 使用说明</b><small>接口用途、权限与请求示例</small></span><strong aria-hidden="true">›</strong></button>
+          <button type="button" @click="activePortalPage = 'community'"><el-icon aria-hidden="true"><ChatDotRound /></el-icon><span><b>样本社区</b><small>讨论威胁线索与分析证据</small></span><strong aria-hidden="true">›</strong></button>
+        </aside></div>
+      <AptSampleBrowser v-if="portalRole === 'advanced' && portalSession?.user.capabilities?.includes('download.sample')" @open-sample="openSampleReport($event)" />
+    </section>
+
+    <section v-if="portalUser && activePortalPage === 'home' && portalAnalysisVisible" class="portal-analysis-page">
+      <div v-if="!uploadResult" class="portal-analysis-heading"><button class="back-button" type="button" @click="returnToWorkbench">返回工作台</button><h2>{{ portalUrlDetection ? 'URL DGA 检测' : portalSearchActive ? (portalRole === 'user' && portalDetectedQueryType.key === 'hash' ? '样本库查询' : '情报查询') : '样本检测' }}</h2></div>
+      <div v-if="loading || portalSearchLoading || portalUrlDetection?.loading" class="portal-analysis-progress" role="status" aria-live="polite">
+        <div class="portal-logo-scanner" aria-hidden="true"><img src="/nkamg-logo.png" alt="" /><span class="portal-logo-scan-line"></span></div>
+        <div class="portal-analysis-progress-copy"><strong>{{ portalUrlDetection?.loading ? '正在检测 URL 主机名' : portalSearchLoading ? (portalRole === 'user' && portalDetectedQueryType.key === 'hash' ? '正在查询样本库' : '正在查询情报') : '正在分析样本' }}</strong><p>{{ portalUrlDetection?.query || (portalSearchLoading ? portalSearchQuery : detectionMessage) }}</p></div>
+      </div>
+      <p v-if="portalUrlDetection?.error" class="portal-analysis-error" role="alert">{{ portalUrlDetection.error }}</p>
+      <article v-if="portalUrlDetection?.result" class="portal-query-result">
+        <div class="portal-query-result-heading"><div><span class="eyebrow">DGA 综合判定</span><h2>{{ portalUrlDetection.result.hostname }}</h2></div><el-tag :type="urlVerdictTypes[portalUrlDetection.result.verdict]">{{ urlVerdictLabels[portalUrlDetection.result.verdict] }}</el-tag></div>
+        <div class="portal-query-value"><span>检测输入</span><code>{{ portalUrlDetection.query }}</code></div>
+        <p class="portal-inline-note">检测依据为 URL 主机名的 DGA 特征。</p>
+        <el-table :data="portalUrlDetection.result.models" border stripe>
+          <el-table-column type="index" label="序号" width="70" />
+          <el-table-column prop="name" label="检测模型" min-width="150" />
+          <el-table-column prop="score" label="模型评分" min-width="110" />
+          <el-table-column prop="p_value" label="P 值" min-width="110" />
+          <el-table-column label="结果" min-width="100"><template #default="{ row }"><el-tag :type="urlVerdictTypes[row.verdict]">{{ urlVerdictLabels[row.verdict] || '未取得结果' }}</el-tag></template></el-table-column>
+        </el-table>
+      </article>
+      <div v-if="detectionFailure" class="portal-analysis-error" role="alert"><h3>{{ detectionFailure.title || '本次检测未完成' }}</h3><p>{{ detectionFailure.detail }}</p></div>
+      <p v-if="portalSearchMessage" class="portal-search-message" role="status">{{ portalSearchMessage }}</p>
+      <article v-if="portalSearchResult" class="portal-query-result" aria-live="polite">
+        <div class="portal-query-result-heading"><div><span class="eyebrow">UNIFIED SEARCH</span><h2>{{ portalSearchResult.type.label }}查询</h2></div><span class="portal-query-type">{{ portalSearchResult.type.label }}</span></div>
+        <div class="portal-query-value"><span>查询内容</span><code>{{ portalSearchResult.query }}</code></div>
+        <p class="portal-search-source">{{ portalSearchResult.source }} · 命中 {{ portalSearchResult.total }} 条</p>
+        <p v-if="portalSearchResult.hits.length === 0" class="portal-search-empty">当前索引没有匹配记录。</p>
+        <div v-for="hit in portalSearchResult.hits" :key="hit.sha256" class="portal-trace-hit-row">
+          <a class="portal-trace-hit" :href="`/sample/${hit.sha256}`" @click.prevent="openSampleReport(hit.sha256)">
+            <div><strong>{{ hit.names?.slice(0, 3).join(' / ') || hit.sha256 }}</strong><span>{{ hit.file_type || '文件类型未知' }} · {{ hit.file_size ? formatNumber(hit.file_size) + ' bytes' : '大小未知' }}</span></div>
+            <code>{{ hit.sha256 }}</code>
+            <span class="portal-trace-hit-vt">VT 恶意 {{ hit.vt_stats?.malicious ?? '—' }} · 可疑 {{ hit.vt_stats?.suspicious ?? '—' }}</span>
+          </a>
+          <button v-if="portalCanParticipateCommunity" class="portal-community-hit-link" type="button" @click="openSampleReport(hit.sha256, { tab: 'community' })">查看社区讨论 <span aria-hidden="true">→</span></button>
+        </div>
+        <p class="portal-demo-disclaimer">此查询只读本地 10 万样本 MySQL / OpenSearch 基准库，不写入样本库。</p>
+      </article>
+    </section>
+
+    <section v-if="activePortalPage === 'api-keys'" class="portal-keys-page">
+      <header class="portal-keys-heading">
+        <div>
+          <button class="portal-back-button" type="button" @click="activePortalPage = 'home'">← 返回检测工作台</button>
+          <h2>API Key 与用量</h2>
+        </div>
+        <button type="button" class="portal-account-button" @click="activePortalPage = 'api-docs'">
+          <el-icon aria-hidden="true"><Document /></el-icon> API 使用说明
+        </button>
+      </header>
+      <article v-if="portalSession" class="portal-key-card" :aria-busy="portalOwnKeyBusy">
+        <header class="portal-key-card-heading">
+          <h3>专属访问密钥</h3>
+          <span v-if="portalOwnKey" class="portal-key-status" :class="{ 'is-disabled': portalOwnKey.status !== 'active' }">{{ portalOwnKey.status === 'active' ? '● 已启用' : '● 已停用' }}</span>
+        </header>
+        <div class="portal-key-card-body">
+        <p v-if="portalOwnKeyBusy && !portalOwnKey" role="status">正在读取 Key 信息…</p>
+        <template v-if="portalOwnKey">
+          <div class="portal-key-value"><code>{{ portalOwnKeyPlaintext || `${portalOwnKey.key_prefix}••••••••` }}</code>
+          <div class="portal-real-key-actions">
+            <button class="portal-account-button" type="button" :disabled="portalOwnKeyBusy || portalOwnKey.status !== 'active'" @click="togglePortalOwnKey">{{ portalOwnKeyPlaintext ? '隐藏 Key' : '显示完整 Key' }}</button>
+            <button v-if="portalOwnKeyPlaintext" class="portal-account-button" type="button" @click="copyPortalOwnKey">复制 Key</button>
+          </div></div>
+          <p class="portal-inline-note">请妥善保管 Key。完整 Key 会在 60 秒后或离开页面时隐藏。</p>
+          <dl class="portal-key-scope">
+            <div><dt>所属账号</dt><dd>{{ portalSession.user.email }}</dd></div>
+            <div><dt>账号角色</dt><dd>{{ portalRoleLabel }}</dd></div>
+            <div><dt>创建时间</dt><dd>{{ formatPortalKeyTime(portalOwnKey.created_at) }}</dd></div>
+            <div><dt>最近调用</dt><dd>{{ portalOwnKey.last_used_at ? formatPortalKeyTime(portalOwnKey.last_used_at) : '暂无调用记录' }}</dd></div>
+          </dl>
+        </template>
+        <p v-if="portalOwnKeyError" class="portal-auth-error" role="alert">{{ portalOwnKeyError }}</p>
+        <button v-if="portalOwnKeyError && !portalOwnKey" class="portal-account-button" type="button" :disabled="portalOwnKeyBusy" @click="loadPortalOwnKey">重新读取</button>
+        <p v-if="portalOwnKeyNotice" class="portal-inline-note" role="status">{{ portalOwnKeyNotice }}</p>
+        </div>
+      </article>
+      <article v-if="portalSession" class="portal-key-card" :aria-busy="portalApiUsageBusy">
+        <header class="portal-key-card-heading">
+          <h3>API 样本配额</h3>
+          <button class="portal-account-button" type="button" :disabled="portalApiUsageBusy" @click="loadPortalApiUsage">{{ portalApiUsageBusy ? '正在刷新…' : '刷新用量' }}</button>
+        </header>
+        <div class="portal-key-card-body">
+          <p v-if="portalApiUsageError" class="portal-auth-error" role="alert">{{ portalApiUsageError }}</p>
+          <p v-else-if="!portalApiUsage" class="portal-inline-note" role="status">{{ portalApiUsageBusy ? '正在读取 API 配额…' : '等待刷新 API 配额。' }}</p>
+          <template v-else>
+            <div class="portal-key-metrics">
+              <div v-for="metric in portalQuotaMetrics" :key="metric.label">
+                <span>{{ metric.label }}</span>
+                <div class="portal-key-metric-value">
+                  <strong>{{ formatNumber(metric.used) }}</strong>
+                  <small>/ {{ quotaText(metric.limit) }} 样本</small>
+                </div>
+                <progress v-if="metric.limit > 0" :value="metric.used" :max="metric.limit" :aria-label="metric.label"></progress>
+                <small>剩余 {{ quotaText(metric.remaining) }} · {{ metric.note }}</small>
+              </div>
+            </div>
+            <p v-if="!portalApiUsage.enabled || !portalApiUsage.capability_allowed" class="portal-inline-note">当前账号的 API 文件检测未启用。</p>
+          </template>
+          <p class="portal-inline-note">单文件和批量上传共用额度，按 v2 Key 成功接收的样本数计。重试沿用原回执，进度查询单独限频。</p>
+        </div>
+      </article>
+      <article v-if="portalSession && portalApiUsage && !portalApiUsageError" class="portal-key-card">
+        <header class="portal-key-card-heading"><h3>最近 30 天用量</h3><span class="portal-chart-legend"><i></i> 接收样本 · 北京时间</span></header>
+        <div class="portal-key-card-body">
+          <template v-if="portalUsageHistory.length">
+            <div class="portal-chart-summary">
+              <span>期间合计 <strong>{{ formatNumber(portalUsageHistory.reduce((total, day) => total + day.used, 0)) }}</strong> 个样本</span>
+              <span>{{ portalChartDay.date }} · {{ formatNumber(portalChartDay.used) }} 个样本</span>
+            </div>
+            <svg class="portal-usage-chart" viewBox="0 0 960 230" preserveAspectRatio="none"
+              role="img" aria-label="本人最近30天按日成功接收样本数量折线图">
+              <g class="portal-chart-grid">
+                <line v-for="tick in portalChartTicks" :key="tick.value" x1="52" :y1="tick.y" x2="946" :y2="tick.y" />
+              </g>
+              <g class="portal-chart-axis">
+                <text x="44" :y="portalChartTicks[0].y + 4" text-anchor="end">{{ portalChartPeak }}</text>
+                <text x="44" :y="portalChartTicks[1].y + 4" text-anchor="end">{{ Math.round(portalChartPeak / 2) }}</text>
+                <text x="44" :y="portalChartTicks[2].y + 4" text-anchor="end">0</text>
+                <text x="52" y="220">{{ portalUsageHistory[0].date }}</text>
+                <text x="499" y="220" text-anchor="middle">{{ portalUsageHistory[14].date }}</text>
+                <text x="946" y="220" text-anchor="end">{{ portalUsageHistory.at(-1).date }}</text>
+              </g>
+              <polyline class="portal-usage-line" :points="portalUsagePolyline" />
+              <circle v-for="point in portalChartPoints" :key="point.date"
+                :cx="point.x" :cy="point.y" :r="portalChartDay.date === point.date ? 5 : 3"
+                :class="{ 'is-active': portalChartDay.date === point.date }" tabindex="0"
+                :aria-label="`${point.date} 接收 ${point.used} 个样本`"
+                @mouseenter="hoveredPortalUsageDate = point.date"
+                @focus="hoveredPortalUsageDate = point.date"
+                @click="hoveredPortalUsageDate = point.date" />
+            </svg>
+          </template>
+          <p v-else class="portal-inline-note">当前服务暂未提供按日用量。</p>
+        </div>
+      </article>
+      <details v-if="portalSession" class="portal-key-card portal-key-access">
+        <summary class="portal-key-card-heading"><span>账号权限</span><span class="portal-key-permission-count">{{ portalSession.user.capabilities?.length || 0 }} 项</span></summary>
+        <div class="portal-key-card-body portal-key-capabilities">
+          <code v-for="capability in portalSession.user.capabilities || []" :key="capability">{{ capability }}</code>
+          <span v-if="!portalSession.user.capabilities?.length">当前账号尚未分配权限。</span>
+        </div>
+      </details>
+      <p v-if="!portalSession" class="portal-inline-note">登录后可查看本人专属 Key。</p>
+    </section>
+
+    <section v-show="!portalUser" class="workbench">
       <nav class="workbench-tabs" aria-label="检测类型">
         <button id="tool-tab-file" class="workbench-tab" :class="{ 'is-active': activeToolTab === 'file' }" type="button" :aria-selected="activeToolTab === 'file'" @click="activeToolTab = 'file'">FILE</button>
-        <button id="tool-tab-url" class="workbench-tab" :class="{ 'is-active': activeToolTab === 'url' }" type="button" :aria-selected="activeToolTab === 'url'" @click="activeToolTab = 'url'">URL</button>
-        <button id="tool-tab-search" class="workbench-tab" :class="{ 'is-active': activeToolTab === 'search' }" type="button" :aria-selected="activeToolTab === 'search'" @click="activeToolTab = 'search'">SEARCH</button>
+        <button v-if="!portalUser" id="tool-tab-url" class="workbench-tab" :class="{ 'is-active': activeToolTab === 'url' }" type="button" :aria-selected="activeToolTab === 'url'" @click="activeToolTab = 'url'">URL</button>
+        <button v-if="!portalUser" id="tool-tab-search" class="workbench-tab" :class="{ 'is-active': activeToolTab === 'search' }" type="button" :aria-selected="activeToolTab === 'search'" @click="activeToolTab = 'search'">SEARCH</button>
         <a class="workbench-tab github-shortcut" href="https://github.com/nkiszhi/NKAMG-AIDefender" target="_blank" rel="noopener noreferrer" aria-label="打开 NKAMG-AIDefender GitHub 代码仓库（新窗口）" title="GitHub 代码仓库">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 .9a11.1 11.1 0 0 0-3.51 21.63c.56.1.76-.24.76-.54v-2.08c-3.1.68-3.76-1.32-3.76-1.32-.5-1.3-1.24-1.65-1.24-1.65-1.01-.69.08-.68.08-.68 1.12.08 1.71 1.15 1.71 1.15 1 .1.98 2.02 3.32 1.47.1-.72.39-1.22.7-1.5-2.48-.28-5.1-1.24-5.1-5.5 0-1.22.44-2.21 1.15-2.99-.12-.28-.5-1.42.11-2.96 0 0 .94-.3 3.05 1.14a10.6 10.6 0 0 1 5.55 0c2.12-1.44 3.05-1.14 3.05-1.14.61 1.54.23 2.68.11 2.96.72.78 1.15 1.77 1.15 2.99 0 4.27-2.62 5.21-5.12 5.49.4.34.75 1.02.75 2.06v3.06c0 .3.2.65.77.54A11.1 11.1 0 0 0 12 .9Z"/></svg>
         </a>
@@ -48,10 +441,8 @@
         <section v-show="activeToolTab === 'url'" class="tool-panel url-panel">
           <div class="url-panel-content">
             <div class="panel-feature-mark url-feature-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M19.5 28.5l-3 3a7 7 0 0 1-9.9-9.9l8-8a7 7 0 0 1 9.9 0"/><path d="M28.5 19.5l3-3a7 7 0 0 1 9.9 9.9l-8 8a7 7 0 0 1-9.9 0"/><path d="M17 31l14-14"/></svg></div>
-            <div class="eyebrow">URL / DOMAIN ANALYSIS</div>
-            <h2>URL 域名检测</h2>
-            <p>分析 URL 中域名的 DGA 特征，不会访问网站或跟随跳转。</p>
-            <span class="development-note">DGA 域名检测</span>
+            <h2>URL DGA 检测</h2>
+            <p>分析 URL 主机名的 DGA 特征，不会访问网站或跟随跳转。</p>
           </div>
         </section>
         <section v-show="activeToolTab === 'search'" class="tool-panel search-panel">
@@ -69,8 +460,12 @@
         </section>
       </div>
 
-      <el-collapse v-model="modelsOpen" class="models-collapse">
-        <el-collapse-item name="modelCatalog">
+    </section>
+
+    <section v-if="portalUser ? activePortalPage === 'home' && !portalAnalysisVisible : activeToolTab !== 'url'"
+      :class="{ 'portal-home-insights': portalUser }" :aria-label="portalRole === 'admin' ? '样本库与检测统计' : '样本库'">
+      <component :is="portalUser ? 'div' : ElCollapse" v-model="modelsOpen" :class="portalUser ? 'portal-home-analytics' : 'models-collapse'">
+        <el-collapse-item v-if="!portalUser" name="modelCatalog">
           <template #title>
             <div class="collapse-title"><span class="collapse-title-mark">01</span><span>检测引擎 · 33 模型介绍</span><small>模型目录</small></div>
           </template>
@@ -101,13 +496,13 @@
             </article>
           </div>
         </el-collapse-item>
-        <el-collapse-item name="sampleLibrary">
-          <template #title>
+        <component :is="portalUser ? 'section' : ElCollapseItem" :name="portalUser ? undefined : 'sampleLibrary'">
+          <template v-if="!portalUser" #title>
             <div class="collapse-title"><span class="collapse-title-mark">02</span><span>样本库</span><small>样本与域名统计</small></div>
           </template>
-          <div class="catalog-divider"><span>DATA INSIGHTS</span></div>
+          <h2 v-if="portalUser" class="portal-analytics-title">情报趋势与样本分布</h2>
           <div v-if="stats.available" class="stats-dashboard">
-            <div class="stats-kpis">
+            <div v-if="!portalUser" class="stats-kpis">
               <div class="kpi-card kpi-danger"><span>恶意样本</span><strong>{{ formatNumber(stats.samples?.malicious_total) }}</strong><small>已收录样本</small></div>
               <div class="kpi-card kpi-safe"><span>良性样本</span><strong>{{ formatNumber(stats.samples?.benign_total) }}</strong><small>对照样本</small></div>
               <div class="kpi-card kpi-blue"><span>恶意域名</span><strong>{{ formatNumber(stats.domains?.total) }}</strong><small>情报记录</small></div>
@@ -127,9 +522,23 @@
                 </div>
                 <div v-else class="chart-empty">暂无月度数据</div>
               </article>
-              <article class="chart-card chart-donut-card">
-                <div class="chart-heading"><div><span class="eyebrow">COLLECTION MIX</span><h3>样本库构成</h3></div></div>
-                <div class="donut-layout"><div class="donut-chart" :style="sampleDonutStyle"><div><strong>{{ formatNumber(sampleTotal) }}</strong><span>样本总量</span></div></div><div class="donut-legend"><span><i class="legend-dot malicious"></i>恶意样本 <b>{{ formatNumber(stats.samples?.malicious_total) }}</b></span><span><i class="legend-dot benign"></i>良性样本 <b>{{ formatNumber(stats.samples?.benign_total) }}</b></span></div></div>
+              <article class="chart-card sample-mix-card">
+                <div class="chart-heading"><h3>样本库构成</h3></div>
+                <div class="sample-mix-body">
+                  <div class="sample-mix-total">
+                    <span>样本总量</span>
+                    <strong>{{ formatNumber(sampleTotal) }}</strong>
+                  </div>
+                  <div class="sample-mix-bar" aria-hidden="true">
+                    <span v-for="item in sampleMix" :key="item.kind" :class="item.kind" :style="{ width: `${item.percent}%` }"></span>
+                  </div>
+                  <dl class="sample-mix-breakdown">
+                    <div v-for="item in sampleMix" :key="item.kind">
+                      <dt><i class="legend-dot" :class="item.kind"></i>{{ item.label }}</dt>
+                      <dd><strong>{{ formatNumber(item.count) }}</strong><span v-if="sampleTotal">{{ sampleShareFormat.format(item.percent / 100) }}</span></dd>
+                    </div>
+                  </dl>
+                </div>
               </article>
             </div>
             <div class="top-lists-grid">
@@ -138,21 +547,22 @@
             </div>
             <p class="muted-text stats-updated">数据更新时间：{{ stats.updated_at || '-' }}</p>
           </div>
-          <div v-else class="stats-unavailable"><span class="pulse-dot"></span>{{ stats.reason || '统计数据暂不可用' }}</div>
-        </el-collapse-item>
-        <el-collapse-item name="detectionStats">
-          <template #title>
-            <div class="collapse-title"><span class="collapse-title-mark">03</span><span>检测统计</span><small>检测记录与结果分布</small></div>
-          </template>
+          <div v-else class="insights-summary">
+            <p role="status">{{ stats.reason }}</p>
+            <button v-if="!statsLoading" type="button" class="portal-account-button" @click="loadStats">重试统计</button>
+          </div>
+        </component>
+        <section v-if="portalUser && portalRole === 'admin'">
+          <h2 class="portal-analytics-title">检测统计</h2>
           <DetectionStats ref="detectionStatsPanel" :api="apiService" :base-url="apiBaseUrl" />
-        </el-collapse-item>
-      </el-collapse>
+        </section>
+      </component>
     </section>
 
-    <section v-if="uploadResult" ref="resultSection" class="results">
+    <section v-if="uploadResult" v-show="portalUser ? activePortalPage === 'home' && !portalAnalysisDismissed && !portalSearchActive : true" ref="resultSection" class="results">
       <div class="result-head">
         <div>
-          <button class="back-button" type="button" @click="resetResult">返回工作台</button>
+          <button class="back-button" type="button" @click="returnFromDetection">{{ reportBatchId ? '返回批次' : '返回工作台' }}</button>
           <h2>检测报告如下</h2>
           <div class="tags">
             <el-tag v-if="!uploadResult.hash_search || uploadResult.pe_info_source === 'local'" :type="uploadResult.is_pe ? 'success' : 'warning'">
@@ -161,7 +571,7 @@
             <el-tag v-if="uploadResult.hash_search" :type="uploadResult.database_hit ? 'danger' : 'info'">{{ uploadResult.database_hit ? '判断恶意' : uploadResult.record_found ? '已有检测结果' : '查询未命中 · 不代表安全' }}</el-tag>
             <el-tag v-else-if="uploadResult.database_hit" type="danger">判断恶意</el-tag>
             <el-tag v-else-if="uploadResult.is_pe && uploadResult.record_found" type="info">已有检测结果</el-tag>
-            <el-tag v-else-if="uploadResult.is_pe && uploadResult.detection_mode === 'models'" type="info">待分析结果</el-tag>
+            <el-tag v-else-if="uploadResult.is_pe && uploadResult.partial" type="info">待分析结果</el-tag>
             <el-tag v-if="!isModelReport && ensembleResult && ['Malicious', 'Benign'].includes(ensembleResult.result)" :type="ensembleResult.result === 'Malicious' ? 'danger' : 'success'">
               {{ uploadResult.database_hit ? `CoDefender：${ensembleLabel}` : ensembleLabel }}
             </el-tag>
@@ -181,7 +591,7 @@
           <span v-if="!storedReport && !uploadResult.partial && ensembleLabel === 'Malicious'" class="ensemble-verdict-note">引擎未返回恶意等级</span>
         </div>
         <div v-if="ensembleResult?.source === 'models'" class="ensemble-verdict-metrics">
-          <span>参与联合判定 <b>{{ ensembleResult.ok_models }} / {{ ensembleResult.total_models }}</b></span>
+          <span>返回有效评分 <b>{{ ensembleResult.ok_models }} / {{ ensembleResult.total_models }}</b></span>
           <span v-if="ensembleResult.probability !== null && ensembleResult.probability !== undefined">联合评分 <b>{{ getProbabilityPercent(ensembleResult.probability) }}%</b></span>
           <span v-if="ensembleResult.excluded_models">未取得有效结果 <b>{{ ensembleResult.excluded_models }}</b></span>
         </div>
@@ -242,6 +652,7 @@
         <div v-else-if="uploadResult.hash_search && uploadResult.record_found && !storedReport" class="database-hit">已有记录，模型结果尚未补充。</div>
         <div v-else-if="!storedReport && !uploadResult.is_pe" class="detection-warning">本文件不是 PE，未提交 33 模型检测。</div>
         <div v-else-if="ensembleResult?.source === 'signature'" class="database-hit">Malicious · 命中引擎签名库，已跳过 33 模型检测。</div>
+        <div v-else-if="reportBatchId && !isModelReport" class="database-hit">本次任务仅保存了最终判定。逐模型结果不可用。</div>
         <template v-if="isModelReport">
         <div class="summary-row">
           <el-tag size="large" type="info">{{ storedReport ? '库内已保存结果' : detectionFailure ? '分析已中止 · 以下仅为部分结果' : uploadResult.partial ? '检测中 · 已返回部分结果' : '检测结束' }} · 共 {{ modelCount }} 个模型</el-tag>
@@ -254,7 +665,7 @@
         <el-table v-if="!storedReport || modelRows.length" :data="modelRows" border stripe class="model-table">
           <el-table-column type="index" label="序号" width="70" />
           <el-table-column prop="model" label="检测模型" min-width="180" />
-          <el-table-column label="恶意概率" min-width="180">
+          <el-table-column label="模型评分" min-width="180">
             <template #default="{ row }">
               <span v-if="row.probability === null || row.probability === undefined">—</span>
               <el-progress v-else :percentage="getProbabilityPercent(row.probability)" :color="getProbabilityColor(row.probability)" />
@@ -275,17 +686,112 @@
         <div v-if="uploadResult.is_pe && !isModelReport && !uploadResult.hash_search" class="database-hit">暂无模型结果</div>
       </div>
     </section>
+
+    <PersonalAccount v-if="activePortalPage === 'personal' && portalSession" :key="portalSession.user.id" :session="portalSession" :role-label="portalRoleLabel" v-model:tab="personalTab" @open-sample="openSampleReport($event, { tab: 'community' })" @open-keys="openPortalKeys" @password-changed="finishPasswordChange" />
+
+    <section v-if="activePortalPage === 'tasks'" class="portal-workspace-page portal-tasks-page">
+      <div class="portal-page-heading"><div><span class="eyebrow">TASK CENTER</span><h2>任务中心</h2><p>检索个人检测任务与情报搜索记录。</p></div><button type="button" class="portal-account-button" @click="focusPortalSearch">新建查询</button></div>
+      <form v-if="portalTaskTab !== 'batch'" class="portal-task-filters" @submit.prevent="applyTaskFilters">
+        <label class="portal-task-keyword">文件 / 哈希 / 查询内容<input v-model="portalTaskFilters.q" type="search" maxlength="512" placeholder="输入 SHA256、文件名或查询内容" /></label>
+        <label>提交日期<input v-model="portalTaskFilters.date_from" type="date" aria-label="开始日期" :max="portalTaskFilters.date_to || undefined" /></label>
+        <label>至<input v-model="portalTaskFilters.date_to" type="date" aria-label="结束日期" :min="portalTaskFilters.date_from || undefined" /></label>
+        <label>任务状态<select v-model="portalTaskFilters.status"><option value="">全部状态</option><option value="queued">排队中</option><option value="running">检测中</option><option value="completed">已完成</option><option value="failed">失败</option><option value="cancelled">已取消</option></select></label>
+        <button type="submit" class="portal-primary-button">搜索</button><button type="button" class="portal-account-button" @click="resetTaskFilters">重置</button>
+      </form>
+      <article class="portal-content-card portal-task-table-card">
+        <div class="portal-task-tabs" role="tablist" aria-label="任务类型"><button id="detection-task-tab" type="button" role="tab" :aria-selected="portalTaskTab === 'detection'" aria-controls="portal-task-panel" :class="{ 'is-active': portalTaskTab === 'detection' }" @click="portalTaskTab = 'detection'">样本检测</button><button id="search-task-tab" type="button" role="tab" :aria-selected="portalTaskTab === 'search'" aria-controls="portal-task-panel" :class="{ 'is-active': portalTaskTab === 'search' }" @click="portalTaskTab = 'search'">情报搜索</button><button v-if="portalCanBatch" id="batch-task-tab" type="button" role="tab" :aria-selected="portalTaskTab === 'batch'" aria-controls="portal-task-panel" :class="{ 'is-active': portalTaskTab === 'batch' }" @click="portalTaskTab = 'batch'">批量检测</button><button v-if="portalTaskTab !== 'batch'" type="button" class="portal-task-refresh" @click="applyTaskFilters">刷新</button></div>
+        <div id="portal-task-panel" role="tabpanel" :aria-labelledby="portalTaskTab + '-task-tab'">
+          <BatchDetection v-if="portalTaskTab === 'batch' && portalCanBatch" :key="portalSession.user.id"
+            mode="history" :api="apiService" :base-url="apiBaseUrl" :csrf-token="portalSession.csrf_token"
+            :max-size="maxUploadSize" :initial-batch="focusedBatch" :expand-initial="expandFocusedBatch"
+            @open-report="openBatchDetectionReport" />
+          <p v-else-if="!portalSession" class="portal-task-empty">登录后可查看本人任务记录。</p>
+          <template v-else>
+            <p v-if="currentTaskError" class="portal-auth-error" role="alert">{{ currentTaskError }}</p>
+            <div class="portal-task-table-scroll" :aria-busy="currentTaskLoading">
+              <table class="portal-task-table"><thead><tr><th scope="col">{{ portalTaskTab === 'detection' ? '文件名称 / SHA256' : '查询内容' }}</th><th scope="col">类型</th><th scope="col">状态</th><th scope="col">提交时间</th><th scope="col" class="portal-task-action">操作</th></tr></thead>
+                <tbody><tr v-for="task in currentTaskRows" :key="task.task_id || task.id"><td class="portal-task-identity"><strong>{{ portalTaskTab === 'detection' ? task.filename : task.subject }}</strong><code v-if="task.sha256">{{ task.sha256 }}</code></td><td>{{ portalTaskTab === 'detection' ? '文件检测' : '情报搜索' }}</td><td><span class="portal-task-status" :class="`status-${task.status}`"><i></i>{{ detectionStatusLabel(task.status) }}</span><small v-if="portalTaskTab === 'detection' && notificationStatusLabel(task.notification_status)" class="portal-task-mail-status">{{ notificationStatusLabel(task.notification_status) }}</small></td><td class="portal-task-time">{{ formatTaskTime(task.created_at, portalTaskTab) }}</td><td class="portal-task-action"><button type="button" :disabled="loading" @click="portalTaskTab === 'detection' ? openDetectionTask(task) : reopenTaskSearch(task)">{{ portalTaskTab === 'detection' ? '查看报告' : '重新查询' }} <span aria-hidden="true">→</span></button></td></tr></tbody>
+              </table>
+              <p v-if="currentTaskLoading" class="portal-task-empty" role="status">正在读取任务…</p><p v-else-if="!currentTaskRows.length && !currentTaskError" class="portal-task-empty">{{ taskFiltersApplied ? '没有符合条件的任务，请调整筛选条件。' : '暂无任务，从首页开始一次查询或检测。' }}</p>
+            </div>
+            <div class="portal-task-footer"><span>按提交时间倒序 · 日期按北京时间筛选</span><button v-if="currentTaskNext" type="button" class="portal-account-button" :disabled="currentTaskLoading" @click="portalTaskTab === 'detection' ? loadPortalDetections(true) : loadPortalTasks(true)">加载更多</button></div>
+          </template>
+        </div>
+      </article>
+    </section>
+
+    <section v-if="activePortalPage === 'community'" class="portal-workspace-page portal-community-page">
+      <div class="portal-page-heading"><div><h2>样本社区</h2><p>围绕样本交流分析结论与威胁线索</p></div><button class="portal-account-button" type="button" @click="openPersonalPage('comments')">我的评论 →</button></div>
+      <form class="community-lookup" @submit.prevent="openCommunityByHash">
+        <label for="community-sha256">查找样本讨论</label>
+        <div class="community-lookup-row"><span class="community-search-symbol" aria-hidden="true">⌕</span><input id="community-sha256" v-model="communityLookupHash" type="text" maxlength="64" spellcheck="false" autocomplete="off" placeholder="输入样本的 64 位 SHA256" :aria-invalid="!!communityLookupError" :aria-describedby="communityLookupError ? 'community-lookup-error' : undefined" />
+          <button class="portal-primary-button" type="submit" :disabled="!isValidCommunityHash">查看讨论</button></div>
+        <p v-if="communityLookupError" id="community-lookup-error" class="portal-auth-error" role="alert">{{ communityLookupError }}</p>
+      </form>
+      <article v-if="communitySampleSha" class="community-lookup-result">
+        <div v-if="portalCanTrace" class="community-report-action"><button class="portal-link-button" type="button" @click="openSampleReport(communitySampleSha)">查看样本报告 →</button></div>
+        <SampleCommunity :key="communitySampleSha" :sha256="communitySampleSha" :csrf-token="portalSession?.csrf_token || ''" />
+      </article>
+      <div v-else class="community-landing-empty"><span aria-hidden="true">◌</span><h3>从一个样本开始讨论</h3><p>输入 SHA256 查看评论，或从样本报告的“社区”栏目进入。</p></div>
+    </section>
+
+    <section v-if="activePortalPage === 'admin'" class="portal-workspace-page">
+      <div class="portal-page-heading"><div><span class="eyebrow">ADMINISTRATION</span><h2>平台管理</h2><p>账号统计与用户列表来自当前账号数据库。</p></div><button type="button" class="portal-account-button" :disabled="portalAdminLoading" @click="loadPortalAdmin()">刷新</button></div>
+      <p v-if="!portalSession" class="portal-inline-note">请使用真实管理员账号登录后查看。</p>
+      <template v-else>
+        <p v-if="portalAdminError" class="portal-auth-error" role="alert">{{ portalAdminError }}</p>
+        <div class="portal-dashboard-metrics portal-admin-metrics" :aria-busy="portalAdminLoading"><article v-for="metric in portalAdminMetrics" :key="metric.key"><span>{{ metric.label }}</span><strong>{{ portalAdminOverview ? formatNumber(portalAdminOverview[metric.key]) : '—' }}</strong><small>{{ portalAdminLoading ? '正在读取' : portalAdminOverview ? '账号库实时统计' : '暂未取得数据' }}</small></article></div>
+        <article class="portal-content-card portal-task-table-card">
+          <div class="portal-card-heading"><h3>用户与角色</h3><small>注册总数包含启用和停用账号</small></div>
+          <form class="portal-admin-search" @submit.prevent="loadPortalAdmin()"><input v-model="portalAdminSearch" type="search" maxlength="254" aria-label="搜索账号" placeholder="搜索邮箱或显示名称"/><button type="submit" class="portal-primary-button" :disabled="portalAdminLoading">搜索</button></form>
+          <div class="portal-task-table-scroll" :aria-busy="portalAdminLoading"><table class="portal-task-table"><thead><tr><th>账号</th><th>角色</th><th>状态</th><th>注册时间</th><th class="portal-task-action">操作</th></tr></thead><tbody><tr v-for="account in portalAdminAccounts" :key="account.id"><td><strong>{{ account.display_name }}</strong><small class="portal-admin-email">{{ account.email }}</small></td><td>{{ portalRoleConfig[account.role]?.label || '未分配' }}</td><td>{{ account.status === 'active' ? '启用' : '停用' }}</td><td class="portal-task-time">{{ formatPortalKeyTime(account.created_at) }}</td><td class="portal-task-action"><button v-if="account.role !== 'admin'" type="button" @click="portalAdminEditing = account">管理账号 →</button><span v-else>管理员</span></td></tr></tbody></table><p v-if="portalAdminLoading" class="portal-task-empty" role="status">正在读取账号…</p><p v-else-if="!portalAdminAccounts.length && !portalAdminError" class="portal-task-empty">没有符合条件的账号。</p></div>
+          <div class="portal-task-footer"><span>{{ portalAdminTotal === null ? '尚未取得账号数量' : `符合条件的账号共 ${portalAdminTotal} 个` }} · 第 {{ portalAdminPage }} 页</span><div><button type="button" class="portal-account-button" :disabled="portalAdminLoading || portalAdminPage <= 1" @click="loadPortalAdmin(portalAdminPage - 1)">上一页</button><button type="button" class="portal-account-button" :disabled="portalAdminLoading || portalAdminTotal === null || portalAdminPage * 30 >= portalAdminTotal" @click="loadPortalAdmin(portalAdminPage + 1)">下一页</button></div></div>
+        </article>
+        <AdminAccountEditor v-if="portalAdminEditing" :key="portalAdminEditing.id" :account="portalAdminEditing" :session="portalSession" @close="portalAdminEditing = null" @saved="loadPortalAdmin(portalAdminPage)" />
+        <p class="portal-inline-note">社区审核、工单和运行状态汇总暂未接入。</p>
+      </template>
+    </section>
+
+    <ApiReference v-if="activePortalPage === 'api-docs'" />
+
+    <div v-if="portalAuthMode" class="portal-modal-backdrop" @click.self="portalAuthMode = ''">
+      <section class="portal-auth-modal" role="dialog" aria-modal="true" :aria-labelledby="'portal-auth-title'">
+        <button class="portal-modal-close" type="button" aria-label="关闭" @click="portalAuthMode = ''">×</button>
+        <div class="eyebrow">NKAMG · AIDefender</div>
+        <h2 id="portal-auth-title">{{ portalAuthMode === 'register' ? '创建账号' : '登录' }}</h2>
+        <p>{{ portalAuthMode === 'register' ? '使用邮箱注册，无需手机号。' : '登录以访问个人记录和 API Key。' }}</p>
+        <label v-if="portalAuthMode === 'register'">用户名<input v-model="portalAuthForm.name" autocomplete="username" placeholder="设置显示名称" /></label>
+        <label>邮箱<input v-model="portalAuthForm.email" type="email" autocomplete="email" placeholder="name@example.com" /></label>
+        <label>密码<input v-model="portalAuthForm.password" type="password" :autocomplete="portalAuthMode === 'register' ? 'new-password' : 'current-password'" placeholder="输入密码" /></label>
+        <label v-if="portalAuthMode === 'register'">邮箱验证码<div class="portal-code-row"><input v-model="portalAuthForm.code" inputmode="numeric" maxlength="6" placeholder="输入邮件中的6位验证码" /><button type="button" :disabled="portalAuthBusy || portalCodeRemaining > 0" @click="requestPortalEmailCode">{{ portalCodeRemaining > 0 ? `${portalCodeRemaining}秒后重发` : '获取验证码' }}</button></div></label>
+        <p v-if="portalAuthError" class="portal-auth-error" role="alert">{{ portalAuthError }}</p>
+        <p v-if="portalAuthNotice" role="status">{{ portalAuthNotice }}</p>
+        <button class="portal-primary-button portal-auth-submit" type="button" :disabled="portalAuthBusy" @click="submitPortalAuth">{{ portalAuthBusy ? '处理中…' : portalAuthMode === 'register' ? '注册' : '登录' }}</button>
+        <p class="portal-auth-footnote">{{ portalAuthMode === 'register' ? '邮箱验证后创建真实账号并自动分配专属 Key。密码须为12至128个字符。注册后可使用邮箱和密码登录。' : '使用注册邮箱和密码登录。' }}</p>
+      </section>
+    </div>
+
   </main>
 </template>
 
 <script setup>
 import axios from 'axios'
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
-import { Search, UploadFilled } from '@element-plus/icons-vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { ElCollapse, ElCollapseItem, ElMessage } from 'element-plus'
+import { Bell, ChatDotRound, Document, Key, List, Search, Setting, UploadFilled } from '@element-plus/icons-vue'
 import { modelPapers } from './modelPapers'
 import { getClientId } from './clientIdentity'
 import DetectionStats from './DetectionStats.vue'
+import SampleReportStatus from './SampleReportStatus.vue'
+import SampleRelations from './SampleRelations.vue'
+import SampleCommunity from './SampleCommunity.vue'
+import PersonalAccount from './PersonalAccount.vue'
+import ApiReference from './ApiReference.vue'
+import AdminAccountEditor from './AdminAccountEditor.vue'
+import AiAssistant from './AiAssistant.vue'
+import BatchDetection from './BatchDetection.vue'
+import AptSampleBrowser from './AptSampleBrowser.vue'
+import { useSampleReport, vendorFindingsFromReport } from './sampleReport.js'
 import { failedModelResults, serviceStatus } from './detectionFailure'
 import { hashFile } from './hashFile.js'
 import { submitWithPreflight } from './uploadPreflight.js'
@@ -295,6 +801,1162 @@ import { hasStoredModelReport, initialReportSection } from './storedModelReport.
 
 const detectionStatsPanel = ref(null)
 const activeToolTab = ref('file')
+const portalAdminEditing = ref(null)
+const activePortalPage = ref('home')
+const portalUser = ref(null)
+const portalSession = ref(null)
+const portalSessionNotice = ref('')
+const portalRole = ref('anonymous')
+const aiSampleSha = ref('')
+const aiAssistantOpen = ref(false)
+const portalCanSeeAi = computed(() => portalSession.value
+  ? portalSession.value.user.capabilities?.includes('ai.chat') === true
+  : ['user', 'advanced', 'admin'].includes(portalRole.value))
+function openAiAssistant(sha = '') {
+  aiSampleSha.value = sha
+  aiAssistantOpen.value = true
+}
+const personalTab = ref('profile')
+function openPersonalPage(tab) {
+  personalTab.value = tab
+  activePortalPage.value = 'personal'
+  portalMenuOpen.value = false
+}
+const portalMenuOpen = ref(false)
+const sidebarExpanded = ref(false)
+const portalSearchQuery = ref('')
+const portalSearchInput = ref(null)
+const portalSearchResult = ref(null)
+const portalSearchMessage = ref('')
+const portalSearchLoading = ref(false)
+const portalSearchActive = ref(false)
+let portalSearchGeneration = 0
+const portalUrlDetection = ref(null)
+let portalUrlController
+const urlDgaModelCount = 10
+const urlVerdictLabels = ['未检出 DGA 特征', '检出 DGA 特征', '疑似 DGA']
+const urlVerdictTypes = ['success', 'danger', 'warning']
+const portalAnalysisDismissed = ref(false)
+const portalAnalysisVisible = computed(() => !portalAnalysisDismissed.value && (loading.value || uploadResult.value || detectionFailure.value || portalSearchActive.value || portalUrlDetection.value))
+const portalTaskTab = ref('detection')
+const focusedBatch = ref('')
+const expandFocusedBatch = ref(false)
+const reportBatchId = ref('')
+const portalCanBatch = computed(() => portalSession.value?.user.capabilities?.includes('detection.batch') === true)
+watch(portalCanBatch, allowed => {
+  if (!allowed && portalTaskTab.value === 'batch') portalTaskTab.value = 'detection'
+})
+watch(() => portalSession.value?.user.id, () => {
+  focusedBatch.value = ''
+  if (reportBatchId.value) resetResult()
+  clearPortalUrlDetection()
+})
+
+function openBatchTasks(batchId, expand = false) {
+  focusedBatch.value = batchId
+  expandFocusedBatch.value = expand
+  portalTaskTab.value = 'batch'
+  activePortalPage.value = 'tasks'
+}
+const portalTaskFilters = reactive({ q: '', status: '', date_from: '', date_to: '' })
+const appliedTaskFilters = ref({})
+const taskFiltersApplied = computed(() => Object.values(appliedTaskFilters.value).some(Boolean))
+const currentTaskRows = computed(() => portalTaskTab.value === 'detection' ? portalDetections.value : portalTasks.value)
+const currentTaskLoading = computed(() => portalTaskTab.value === 'detection' ? portalDetectionLoading.value : portalTasksLoading.value)
+const currentTaskError = computed(() => portalTaskTab.value === 'detection' ? portalDetectionError.value : portalTasksError.value)
+const currentTaskNext = computed(() => portalTaskTab.value === 'detection' ? portalDetectionNext.value : portalTasksNext.value)
+const portalTasks = ref([])
+const portalTasksLoading = ref(false)
+const portalTasksError = ref('')
+const portalTasksNext = ref(null)
+const portalDetections = ref([])
+const portalDetectionLoading = ref(false)
+const portalDetectionError = ref('')
+const portalDetectionNext = ref(null)
+let portalTasksGeneration = 0
+const homeTaskRows = computed(() => [
+  ...portalTasks.value.map(task => ({ ...task, kind: 'search' })),
+  ...portalDetections.value.map(task => ({ ...task, kind: 'detection' }))
+].sort((left, right) => taskTimestamp(right.created_at, right.kind) - taskTimestamp(left.created_at, left.kind)).slice(0, 6))
+const { sampleDetail, sampleDetailLoading, sampleDetailMessage, loadSampleReport, loadReport, cancelSampleReport } = useSampleReport()
+const activeSampleReportTab = ref('detection')
+const communityOnlyMode = ref(false)
+const communitySampleSha = ref('')
+const communityLookupHash = ref('')
+const communityLookupError = ref('')
+const isValidCommunityHash = computed(() => /^[a-f\d]{64}$/i.test(communityLookupHash.value.trim()))
+const sampleCommunityTotal = ref(null)
+const sampleReportTabs = computed(() => [
+  { key: 'detection', label: '检测结果' },
+  { key: 'details', label: '文件详情' },
+  { key: 'relations', label: '关联信息' },
+  { key: 'behavior', label: '行为分析与原始报告' },
+  { key: 'community', label: '社区' }
+].filter(tab => tab.key !== 'behavior' || sampleDetail.value?.reports?.some(report => report.present && ['behavior', 'mitre'].includes(report.report_type))))
+const fileReport = computed(() => sampleDetail.value?.reports?.find(report => report.report_type === 'file'))
+const behaviorReport = computed(() => sampleDetail.value?.reports?.find(report => report.report_type === 'behavior'))
+const fileAttributes = computed(() => fileReport.value?.raw_content?.data?.attributes || {})
+const sampleReportStats = computed(() => fileAttributes.value.last_analysis_stats || sampleDetail.value?.sample?.vt_stats || {})
+const reportTextList = (value) => Array.isArray(value)
+  ? value.filter(item => typeof item === 'string' && item.trim()).join('、')
+  : ''
+const sandboxVerdicts = computed(() => Object.entries(fileAttributes.value.sandbox_verdicts || {})
+  .filter(([, verdict]) => typeof verdict?.category === 'string' && verdict.category.trim())
+  .map(([source, verdict]) => ({
+    name: verdict.sandbox_name || source,
+    category: verdict.category,
+    classification: reportTextList(verdict.malware_classification),
+    malwareNames: reportTextList(verdict.malware_names),
+    confidence: Number.isFinite(verdict.confidence) ? verdict.confidence : null
+  })))
+const sampleAlertGroups = computed(() => {
+  const attrs = fileAttributes.value
+  const fields = [
+    ['YARA', attrs.crowdsourced_yara_results, 'rule_name', 'source', null, 'description'],
+    ['IDS', attrs.crowdsourced_ids_results, 'rule_msg', 'rule_source', 'alert_severity', 'rule_category'],
+    ['Sigma', attrs.sigma_analysis_results, 'rule_title', 'rule_source', 'rule_level', 'rule_description']
+  ]
+  return fields.map(([label, entries, title, source, severity, description]) => ({
+    label,
+    alerts: Array.isArray(entries) ? entries.map(entry => ({
+      title: entry?.[title] || entry?.rule_id,
+      source: entry?.[source],
+      severity: severity ? entry?.[severity] : undefined,
+      description: entry?.[description]
+    })).filter(alert => typeof alert.title === 'string' && alert.title.trim()) : []
+  })).filter(group => group.alerts.length)
+})
+const samplePropertySections = computed(() => {
+  const sample = sampleDetail.value?.sample || {}
+  const attrs = fileAttributes.value
+  const pe = attrs.pe_info || {}
+  const signature = attrs.signature_info || {}
+  const threat = attrs.popular_threat_classification || {}
+  const threatLabels = entries => Array.isArray(entries)
+    ? [...new Set(entries.map(entry => entry?.value).filter(value => typeof value === 'string' && value.trim()))].join('、')
+    : ''
+  const sections = [
+    {
+      title: '文件指纹',
+      items: [
+        { label: 'SHA256', value: sample.sha256 },
+        { label: 'MD5', value: sample.hashes?.md5 || attrs.md5 },
+        { label: 'SHA1', value: sample.hashes?.sha1 || attrs.sha1 },
+        { label: 'Imphash', value: sample.hashes?.imphash || pe.imphash },
+        { label: 'SSDEEP', value: attrs.ssdeep },
+        { label: 'TLSH', value: attrs.tlsh },
+        { label: 'Vhash', value: attrs.vhash },
+        { label: 'Authentihash', value: attrs.authentihash }
+      ]
+    },
+    {
+      title: '文件属性',
+      items: [
+        { label: '文件类型', value: sample.file_type || attrs.type_description },
+        { label: '文件大小', value: sample.file_size != null ? `${formatNumber(sample.file_size)} bytes` : '' },
+        { label: 'Magic', value: attrs.magic },
+        { label: '类型标签', value: attrs.type_tag },
+        { label: '加壳识别', value: attrs.packers && typeof attrs.packers === 'object'
+          ? Object.entries(attrs.packers).filter(([, value]) => typeof value === 'string' && value.trim())
+            .map(([source, value]) => `${value}（${source}）`).join('、')
+          : '' },
+        { label: 'Detect It Easy', value: Array.isArray(attrs.detectiteasy?.values)
+          ? attrs.detectiteasy.values.filter(item => item?.name).map(item => [item.name, item.version, item.info].filter(Boolean).join(' ')).join('、')
+          : '' },
+        { label: 'TrID', value: Array.isArray(attrs.trid)
+          ? attrs.trid.filter(item => item?.file_type).map(item => Number.isFinite(item.probability)
+            ? `${item.file_type}（${item.probability}%）` : item.file_type).join('、')
+          : '' }
+      ]
+    },
+    {
+      title: '威胁分类（VirusTotal 归档）',
+      items: [
+        { label: '建议威胁标签', value: threat.suggested_threat_label },
+        { label: '常见威胁类别', value: threatLabels(threat.popular_threat_category) },
+        { label: '常见威胁名称', value: threatLabels(threat.popular_threat_name) }
+      ]
+    },
+    {
+      title: '时间记录',
+      items: [
+        { label: '首次提交', value: sample.first_submission || formatReportTimestamp(attrs.first_submission_date) },
+        { label: '首次野外发现', value: formatReportTimestamp(attrs.first_seen_itw_date) },
+        { label: '最后提交', value: formatReportTimestamp(attrs.last_submission_date) },
+        { label: '提交次数', value: Number.isFinite(attrs.times_submitted) ? formatNumber(attrs.times_submitted) : '' },
+        { label: '最后分析', value: formatReportTimestamp(attrs.last_analysis_date) },
+        { label: '报告最后更新时间', value: formatReportTimestamp(attrs.last_modification_date) }
+      ]
+    },
+    {
+      title: '签名与版本',
+      items: [
+        { label: '签名验证', value: signature.verified },
+        { label: '产品名称', value: signature.product },
+        { label: '文件描述', value: signature.description },
+        { label: '文件版本', value: signature['file version'] },
+        { label: '原始名称', value: signature['original name'] },
+        { label: '内部名称', value: signature['internal name'] },
+        { label: '版权', value: signature.copyright },
+        { label: '签名者', value: signature.signers },
+        { label: '签名时间', value: signature['signing date'] }
+      ]
+    },
+    {
+      title: 'PE 信息',
+      items: [
+        { label: '目标架构', value: pe.machine_type },
+        { label: '编译时间', value: formatReportTimestamp(pe.timestamp) },
+        { label: '入口点', value: pe.entry_point },
+        { label: '节数量', value: pe.sections?.length }
+      ]
+    }
+  ]
+  return sections.map(section => ({
+    ...section,
+    items: section.items.filter(item => item.value != null && item.value !== '')
+  })).filter(section => section.items.length)
+})
+const sampleNames = computed(() => {
+  const names = [...(sampleDetail.value?.sample?.names || []), ...(fileAttributes.value.names || [])]
+  return [...new Set(names.filter(name => typeof name === 'string' && name.trim()))]
+})
+const peSections = computed(() => Array.isArray(fileAttributes.value.pe_info?.sections)
+  ? fileAttributes.value.pe_info.sections
+  : [])
+const peImports = computed(() => Array.isArray(fileAttributes.value.pe_info?.import_list)
+  ? fileAttributes.value.pe_info.import_list
+  : [])
+const peResources = computed(() => Array.isArray(fileAttributes.value.pe_info?.resource_details)
+  ? fileAttributes.value.pe_info.resource_details
+  : [])
+const peResourceTypes = computed(() => Object.entries(fileAttributes.value.pe_info?.resource_types || {})
+  .map(([type, count]) => ({ type, count })))
+const vendorTotal = computed(() => {
+  if (vendorFindings.value.length) return vendorFindings.value.length
+  const fullStats = fileAttributes.value.last_analysis_stats
+  if (!fullStats) return '—'
+  return Object.values(fullStats).reduce((total, count) => total + (Number(count) || 0), 0) || '—'
+})
+const vendorFindings = computed(() => vendorFindingsFromReport(fileAttributes.value.last_analysis_results))
+const vendorRingStyle = computed(() => {
+  const total = Number(vendorTotal.value)
+  const malicious = Number(sampleReportStats.value.malicious ?? NaN)
+  const clean = (Number(sampleReportStats.value.undetected) || 0) + (Number(sampleReportStats.value.harmless) || 0)
+  if (!total || !Number.isFinite(malicious)) return { background: '#34435e', color: '#99abc9' }
+  if (malicious > 0) {
+    const red = Math.min(malicious / total * 100, 100)
+    return { background: `conic-gradient(#ff6677 0% ${red}%, #34435e ${red}% 100%)`, color: '#ff6677' }
+  }
+  if (clean > 0) return { background: '#61c6a9', color: '#61c6a9' }
+  return { background: '#34435e', color: '#99abc9' }
+})
+watch(() => sampleDetail.value?.sample?.sha256, async (sha256, previous, onCleanup) => {
+  sampleCommunityTotal.value = null
+  if (!sha256) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  try {
+    const response = await fetch(`/auth/community/${sha256}?limit=1`, { signal: controller.signal, cache: 'no-store' })
+    const data = await response.json()
+    if (response.ok && !controller.signal.aborted) sampleCommunityTotal.value = data.total
+  } catch { /* The discussion panel provides its own retry and error feedback. */ }
+})
+
+watch([activeSampleReportTab, sampleDetailLoading], () => {
+  if (!sampleDetailLoading.value && ['behavior', 'relations'].includes(activeSampleReportTab.value)) void loadReport('behavior')
+})
+watch(activePortalPage, page => {
+  if (page !== 'sample-report') cancelSampleReport()
+})
+
+const searchBuilderOpen = ref(false)
+const portalFilters = ref({ time: '任意时间', verdict: '全部判定', source: '全部来源' })
+const portalAuthMode = ref('')
+const portalAuthError = ref('')
+const portalAuthNotice = ref('')
+const portalAuthBusy = ref(false)
+const portalChallenge = ref(null)
+const portalCodeRemaining = ref(0)
+let portalCodeTimer
+const portalOwnKey = ref(null)
+const portalOwnKeyPlaintext = ref('')
+const portalOwnKeyBusy = ref(false)
+const portalOwnKeyError = ref('')
+const portalOwnKeyNotice = ref('')
+const portalApiUsage = ref(null)
+const portalApiUsageBusy = ref(false)
+const portalApiUsageError = ref('')
+const hoveredPortalUsageDate = ref('')
+const portalUsageHistory = computed(() => portalApiUsage.value?.history || [])
+const portalChartPeak = computed(() => Math.max(1, ...portalUsageHistory.value.map(day => day.used)))
+const portalChartDay = computed(() => portalUsageHistory.value.find(day => day.date === hoveredPortalUsageDate.value) || portalUsageHistory.value.at(-1))
+const portalChartPoints = computed(() => {
+  const left = 52
+  const right = 946
+  const top = 24
+  const bottom = 190
+  const history = portalUsageHistory.value
+  return history.map((day, index) => ({
+    ...day,
+    x: left + index * (right - left) / Math.max(1, history.length - 1),
+    y: bottom - day.used / portalChartPeak.value * (bottom - top)
+  }))
+})
+const portalUsagePolyline = computed(() => portalChartPoints.value
+  .map(point => `${point.x},${point.y}`).join(' '))
+const portalChartTicks = computed(() => [
+  { value: 'top', y: 24 },
+  { value: 'middle', y: 107 },
+  { value: 'bottom', y: 190 }
+])
+const portalQuotaMetrics = computed(() => {
+  const { daily, minute, lifetime } = portalApiUsage.value.periods
+  return [
+    { ...daily, label: '今日用量', note: '北京时间 00:00 重置' },
+    { ...minute, label: '近 60 秒用量', note: '滑动计量' },
+    { ...lifetime, label: '累计用量', note: '历史接收总数' },
+  ]
+})
+let portalApiUsageController
+let portalOwnKeyController
+let portalOwnKeyTimer
+const portalAuthForm = ref({ name: '', email: '', password: '', code: '' })
+const portalAdminOverview = ref(null)
+const portalAdminAccounts = ref([])
+const portalAdminTotal = ref(null)
+const portalAdminPage = ref(1)
+const portalAdminSearch = ref('')
+const portalAdminAppliedSearch = ref('')
+const portalAdminLoading = ref(false)
+const portalAdminError = ref('')
+let portalAdminController
+const portalAdminMetrics = [
+  { key: 'total', label: '注册用户' },
+  { key: 'admin', label: '管理员' },
+  { key: 'advanced', label: '高级用户' },
+  { key: 'user', label: '普通用户' },
+  { key: 'disabled', label: '停用账号' }
+]
+const portalRoleConfig = {
+  user: { label: '普通用户' },
+  advanced: { label: '高级用户' },
+  admin: { label: '管理员' }
+}
+const portalRoleLabel = computed(() => portalRole.value === 'anonymous' ? '未登录访客' : portalRoleConfig[portalRole.value].label)
+const portalCanTrace = computed(() => portalSession.value?.user.capabilities?.includes('trace.public') === true)
+const portalCanParticipateCommunity = computed(() => portalSession.value?.user.capabilities?.includes('community.participate') === true)
+const portalDetectedQueryType = computed(() => {
+  const detectedType = classifyPortalQuery(portalSearchQuery.value)
+  if (!portalCanTrace.value && detectedType.key === 'domain') return { key: 'url', label: '域名' }
+  const ordinaryUserTypes = ['file', 'url']
+  const ordinaryUserHash = detectedType.key === 'hash' && detectedType.label === 'SHA256'
+  if (!portalCanTrace.value && !ordinaryUserTypes.includes(detectedType.key) && !ordinaryUserHash) {
+    return { key: 'restricted', label: '当前账号不可用' }
+  }
+  return detectedType
+})
+const behaviorEvidenceSections = computed(() => {
+  const behavior = sampleDetail.value?.raw_behavior || sampleDetail.value?.sample?.behavior || {}
+  const processTree = flattenProcessTree(behavior.processes_tree || [])
+  const sections = [
+    { label: '进程树', events: processTree },
+    { label: '创建进程', events: behavior.processes_created || behavior.process_names || [] },
+    { label: '命令执行', events: behavior.command_executions || behavior.commands || [] },
+    { label: '文件写入', events: behavior.files_written || [] },
+    { label: '文件打开', events: behavior.files_opened || [] },
+    { label: '文件释放', events: behavior.files_dropped || [] },
+    { label: '文件删除', events: behavior.files_deleted || [] },
+    { label: '文件系统记录', events: behavior.file_paths || [] },
+    { label: '注册表访问', events: behavior.registry_keys_opened || behavior.registry_keys || [] },
+    { label: '终止进程', events: behavior.processes_terminated },
+    { label: '加载模块', events: behavior.modules_loaded },
+    { label: '创建互斥量', events: behavior.mutexes_created },
+    { label: '重点调用', events: behavior.calls_highlighted },
+    { label: '沙箱判定', events: behavior.verdicts },
+    { label: 'DNS 查询', events: behavior.dns_lookups || behavior.domains || [] },
+    { label: '网络连接', events: behavior.ip_traffic || behavior.ips || [] },
+    { label: '行为特征', events: behavior.signature_matches || behavior.signatures || [] },
+    { label: 'ATT&CK 技术记录', events: behavior.mitre_attack_techniques || behavior.attack_techniques || [] }
+  ]
+  return sections.filter(section => Array.isArray(section.events) && section.events.length)
+})
+
+const sampleAttackSources = computed(() => {
+  const report = sampleDetail.value?.reports?.find(item => item.report_type === 'mitre' && item.load_state === 'loaded')
+  const tree = report?.raw_content?.data ?? report?.raw_content
+  if (!tree || typeof tree !== 'object' || Array.isArray(tree)) return []
+  return Object.entries(tree)
+    .filter(([, source]) => Array.isArray(source?.tactics))
+    .map(([name, source]) => ({
+      name,
+      tactics: source.tactics.filter(tactic => typeof tactic?.id === 'string' && /^TA\d{4}$/.test(tactic.id)).map(tactic => ({
+        id: tactic.id,
+        name: typeof tactic.name === 'string' ? tactic.name : '',
+        techniques: Array.isArray(tactic.techniques)
+          ? tactic.techniques.filter(technique => typeof technique?.id === 'string' && /^T\d{4}(?:\.\d{3})?$/.test(technique.id)).map(technique => ({
+            id: technique.id, name: typeof technique.name === 'string' ? technique.name : ''
+          }))
+          : []
+      }))
+    }))
+    .filter(source => source.tactics.length)
+})
+
+function openPortalAuth(mode) {
+  portalAuthMode.value = mode
+  portalAuthError.value = ''
+  portalAuthNotice.value = ''
+}
+
+async function portalAuthRequest(path, body, { method = 'POST', signal } = {}) {
+  const response = await fetch(path, {
+    method,
+    signal,
+    headers: { 'Content-Type': 'application/json', ...(portalSession.value ? { 'X-CSRF-Token': portalSession.value.csrf_token } : {}) },
+    body: JSON.stringify(body)
+  })
+  const result = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const error = new Error(typeof result.detail === 'string' ? result.detail : '请求失败，请稍后重试。')
+    error.status = response.status
+    throw error
+  }
+  return result
+}
+
+watch(() => portalAuthForm.value.email, () => {
+  portalChallenge.value = null
+  portalAuthForm.value.code = ''
+  portalAuthNotice.value = ''
+})
+
+async function requestPortalEmailCode() {
+  if (portalAuthBusy.value) return
+  portalAuthBusy.value = true
+  portalAuthError.value = ''
+  portalAuthNotice.value = ''
+  const email = portalAuthForm.value.email.trim()
+  try {
+    const result = await portalAuthRequest('/auth/email-code', { email })
+    if (portalAuthForm.value.email.trim() !== email) return
+    portalChallenge.value = { id: result.challenge_id, email }
+    portalAuthNotice.value = '验证码已发送，10分钟内有效，请查看邮箱及垃圾箱。'
+    portalCodeRemaining.value = result.resend_after
+    clearInterval(portalCodeTimer)
+    portalCodeTimer = setInterval(() => {
+      portalCodeRemaining.value = Math.max(0, portalCodeRemaining.value - 1)
+      if (portalCodeRemaining.value === 0) clearInterval(portalCodeTimer)
+    }, 1000)
+  } catch (error) {
+    portalAuthError.value = error.message || '验证码发送失败，请稍后重试。'
+  } finally {
+    portalAuthBusy.value = false
+  }
+}
+
+async function submitPortalAuth() {
+  if (portalAuthBusy.value) return
+  if (portalAuthMode.value === 'login') {
+    portalAuthBusy.value = true
+    portalAuthError.value = ''
+    try {
+      const result = await portalAuthRequest('/auth/login', {
+        email: portalAuthForm.value.email.trim(), password: portalAuthForm.value.password
+      })
+      applyPortalSession(result)
+      resetResult()
+      void restoreDetectionTask()
+      portalAuthForm.value.password = ''
+    } catch (error) {
+      portalAuthError.value = error.message || '登录失败，请稍后重试。'
+    } finally {
+      portalAuthBusy.value = false
+    }
+    return
+  }
+  if (!portalChallenge.value || portalChallenge.value.email !== portalAuthForm.value.email.trim()) {
+    portalAuthError.value = '请先为当前邮箱获取验证码。'
+    return
+  }
+  portalAuthBusy.value = true
+  portalAuthError.value = ''
+  portalAuthNotice.value = ''
+  try {
+    const result = await portalAuthRequest('/auth/register', {
+      email: portalAuthForm.value.email.trim(),
+      display_name: portalAuthForm.value.name,
+      password: portalAuthForm.value.password,
+      code: portalAuthForm.value.code,
+      challenge_id: portalChallenge.value.id
+    })
+    portalAuthForm.value.password = ''
+    portalAuthForm.value.code = ''
+    portalChallenge.value = null
+    portalAuthNotice.value = `注册成功，账号角色为${result.role === 'admin' ? '管理员' : '普通用户'}，专属 Key 已分配。请切换到登录并使用注册密码登录。`
+  } catch (error) {
+    portalAuthError.value = error.message || '注册失败，请稍后重试。'
+  } finally {
+    portalAuthBusy.value = false
+  }
+}
+
+function enterPortalRole(role) {
+  portalSearchGeneration += 1
+  portalSearchLoading.value = false
+  portalSearchActive.value = false
+  if (portalSession.value && role !== 'anonymous') return
+  portalRole.value = role
+  portalUser.value = role === 'anonymous' ? null : { name: '' }
+  activeToolTab.value = 'file'
+  portalAuthMode.value = ''
+  portalMenuOpen.value = false
+  activePortalPage.value = 'home'
+  portalSearchResult.value = null
+  cancelSampleReport()
+  sampleDetail.value = null
+  portalSearchMessage.value = ''
+  searchBuilderOpen.value = false
+  sidebarExpanded.value = false
+  if (portalUser.value) handleSampleReportPopState()
+}
+
+function applyPortalSession(result) {
+  portalSession.value = null
+  enterPortalRole(result.user.role)
+  portalSession.value = result
+  portalUser.value = { ...result.user, name: result.user.display_name }
+  portalSessionNotice.value = ''
+  handleSampleReportPopState()
+}
+
+async function restorePortalSession() {
+  try {
+    const response = await fetch('/auth/me', { cache: 'no-store' })
+    if (response.ok) applyPortalSession(await response.json())
+    else if (response.status === 401 && portalSession.value) {
+      portalSession.value = null
+      enterPortalRole('anonymous')
+    }
+  } catch { /* The visitor workbench remains available during connection failure. */ }
+}
+
+async function leavePortalDemo() {
+  clearPortalOwnKey()
+  clearPortalApiUsage()
+  if (portalSession.value) {
+    try {
+      await portalAuthRequest('/auth/logout', {})
+    } catch (error) {
+      portalSessionNotice.value = error.message || '退出失败，请重试。'
+      return
+    }
+    portalSession.value = null
+  }
+  resetResult()
+  enterPortalRole('anonymous')
+}
+
+
+function openPortalKeys() {
+  activePortalPage.value = 'api-keys'
+  portalMenuOpen.value = false
+}
+
+function finishPasswordChange(session) {
+  if (portalSession.value !== session) return
+  clearPortalOwnKey()
+  clearPortalApiUsage()
+  portalSession.value = null
+  resetResult()
+  enterPortalRole('anonymous')
+  portalSessionNotice.value = '密码已修改，请使用新密码重新登录。'
+}
+
+function clearPortalApiUsage() {
+  portalApiUsageController?.abort()
+  portalApiUsage.value = null
+  hoveredPortalUsageDate.value = ''
+  portalApiUsageError.value = ''
+  portalApiUsageBusy.value = false
+}
+
+function clearPortalOwnKey() {
+  portalOwnKeyController?.abort()
+  clearTimeout(portalOwnKeyTimer)
+  portalOwnKeyPlaintext.value = ''
+  portalOwnKey.value = null
+  portalOwnKeyBusy.value = false
+  portalOwnKeyError.value = ''
+  portalOwnKeyNotice.value = ''
+}
+
+
+
+function clearPortalAdmin() {
+  portalAdminEditing.value = null
+  portalAdminController?.abort()
+  portalAdminOverview.value = null
+  portalAdminAccounts.value = []
+  portalAdminTotal.value = null
+  portalAdminPage.value = 1
+  portalAdminSearch.value = ''
+  portalAdminAppliedSearch.value = ''
+  portalAdminLoading.value = false
+  portalAdminError.value = ''
+}
+
+async function loadPortalAdmin(page = 1) {
+  portalAdminController?.abort()
+  const controller = new AbortController()
+  portalAdminController = controller
+  const session = portalSession.value
+  if (!session || session.user.role !== 'admin') return
+  if (page === 1) portalAdminAppliedSearch.value = portalAdminSearch.value.trim()
+  portalAdminLoading.value = true
+  portalAdminError.value = ''
+  portalAdminOverview.value = null
+  portalAdminAccounts.value = []
+  portalAdminTotal.value = null
+  try {
+    const query = new URLSearchParams({ page: String(page), page_size: '30', search: portalAdminAppliedSearch.value })
+    const responses = await Promise.all([
+      fetch('/auth/admin/overview', { cache: 'no-store', signal: controller.signal }),
+      fetch(`/auth/admin/users?${query}`, { cache: 'no-store', signal: controller.signal })
+    ])
+    const values = await Promise.all(responses.map(async response => {
+      const body = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(typeof body.detail === 'string' ? body.detail : '账号数据读取失败，请稍后重试。')
+      return body
+    }))
+    if (controller.signal.aborted || portalSession.value !== session) return
+    portalAdminOverview.value = values[0].accounts
+    portalAdminAccounts.value = values[1].items
+    portalAdminTotal.value = values[1].total
+    portalAdminPage.value = page
+  } catch (error) {
+    if (!controller.signal.aborted && portalSession.value === session) portalAdminError.value = error.message || '账号数据暂时无法读取。'
+  } finally {
+    if (portalAdminController === controller) portalAdminLoading.value = false
+  }
+}
+
+function resetTaskLists() {
+  portalTasksGeneration += 1
+  portalTasks.value = []
+  portalTasksNext.value = null
+  portalTasksError.value = ''
+  portalTasksLoading.value = false
+  portalDetections.value = []
+  portalDetectionNext.value = null
+  portalDetectionError.value = ''
+  portalDetectionLoading.value = false
+}
+
+function refreshHomeTasks() {
+  resetTaskLists()
+  void loadPortalTasks()
+  void loadPortalDetections()
+}
+
+function applyTaskFilters() {
+  if (portalTaskFilters.date_from && portalTaskFilters.date_to && portalTaskFilters.date_from > portalTaskFilters.date_to) {
+    ElMessage.warning('开始日期应早于或等于结束日期')
+    return
+  }
+  appliedTaskFilters.value = Object.fromEntries(Object.entries(portalTaskFilters).filter(([, value]) => value).map(([key, value]) => [key, value.trim()]))
+  resetTaskLists()
+  void loadPortalDetections()
+  void loadPortalTasks()
+}
+
+function resetTaskFilters() {
+  Object.assign(portalTaskFilters, { q: '', status: '', date_from: '', date_to: '' })
+  applyTaskFilters()
+}
+
+function reopenTaskSearch(task) {
+  portalSearchQuery.value = task.subject
+  void submitPortalSearch({ lookupUrl: true })
+}
+
+function detectionStatusLabel(status) {
+  return ({ queued: '排队中', running: '检测中', completed: '已完成', failed: '失败', cancelled: '已取消' })[status] || status
+}
+
+function notificationStatusLabel(status) {
+  return ({
+    pending: '邮件待发送',
+    sending: '邮件发送中',
+    sent: '邮件已提交',
+    failed: '邮件发送失败',
+    skipped: '邮件已跳过'
+  })[status] || ''
+}
+
+async function loadPortalDetections(append = false) {
+  const generation = portalTasksGeneration
+  if (!portalSession.value || portalDetectionLoading.value) return
+  portalDetectionLoading.value = true
+  portalDetectionError.value = ''
+  try {
+    const { data } = await apiService.post(`${apiBaseUrl.value}/detect/account/tasks/list`, {
+      limit: activePortalPage.value === 'home' ? 6 : 50,
+      before_id: append ? portalDetectionNext.value : null,
+      ...(activePortalPage.value === 'home' ? {} : appliedTaskFilters.value)
+    }, { timeout: 10000 })
+    if (generation !== portalTasksGeneration) return
+    portalDetections.value = append ? [...portalDetections.value, ...data.tasks] : data.tasks
+    portalDetectionNext.value = data.next_before_id
+  } catch (error) {
+    if (generation === portalTasksGeneration) portalDetectionError.value = error.response?.data?.detail || '检测任务暂时无法读取'
+  } finally {
+    if (generation === portalTasksGeneration) portalDetectionLoading.value = false
+  }
+}
+
+async function openDetectionTask(task) {
+  const context = detectionContext()
+  try {
+    const { data } = await apiService.post(`${apiBaseUrl.value}/detect/account/tasks/query`, { task_id: task.task_id }, { timeout: 10000 })
+    if (!detectionContextIsCurrent(context)) return
+    clearPortalUrlDetection()
+    activePortalPage.value = 'home'
+    resetResult()
+    portalSearchActive.value = false
+    portalAnalysisDismissed.value = false
+    if (data.status === 'completed') setDetectionResult(data.result || {})
+    else if (['failed', 'cancelled'].includes(data.status)) showDetectionFailure(data)
+    else {
+      portalAnalysisDismissed.value = false
+      loading.value = true
+      void pollDetectionTask(task.task_id, context)
+    }
+  } catch (error) {
+    if (detectionContextIsCurrent(context)) ElMessage.error(error.response?.data?.detail || '检测任务暂时无法读取')
+  }
+}
+
+async function loadPortalTasks(append = false) {
+  const generation = portalTasksGeneration
+  const session = portalSession.value
+  if (!session || portalTasksLoading.value) return
+  portalTasksLoading.value = true
+  portalTasksError.value = ''
+  try {
+    const params = new URLSearchParams(activePortalPage.value === 'home'
+      ? { limit: '6' } : { limit: '50', ...appliedTaskFilters.value })
+    if (append && portalTasksNext.value) params.set('before_id', String(portalTasksNext.value))
+    const response = await fetch(`/auth/tasks?${params}`, { cache: 'no-store' })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(data.detail || '任务记录暂时无法读取')
+    if (generation !== portalTasksGeneration) return
+    portalTasks.value = append ? [...portalTasks.value, ...data.tasks] : data.tasks
+    portalTasksNext.value = data.next_before_id
+  } catch (error) {
+    if (generation === portalTasksGeneration) portalTasksError.value = error.message || '任务记录暂时无法读取'
+  } finally {
+    if (generation === portalTasksGeneration) portalTasksLoading.value = false
+  }
+}
+
+function handlePortalKeyError(error) {
+  if (error.status === 401) {
+    portalSession.value = null
+    enterPortalRole('anonymous')
+    portalSessionNotice.value = '登录已失效，请重新登录。'
+  } else {
+    portalOwnKeyError.value = error.message || 'Key 信息暂时无法读取。'
+  }
+}
+
+async function loadPortalOwnKey() {
+  clearPortalOwnKey()
+  const controller = new AbortController()
+  portalOwnKeyController = controller
+  portalOwnKeyBusy.value = true
+  try {
+    const result = await portalAuthRequest('/auth/api-key', undefined, { method: 'GET', signal: controller.signal })
+    if (controller.signal.aborted) return
+    portalOwnKey.value = result.key
+    portalSession.value.user = result.user
+    portalRole.value = result.user.role
+  } catch (error) {
+    if (!controller.signal.aborted) handlePortalKeyError(error)
+  } finally {
+    if (!controller.signal.aborted) portalOwnKeyBusy.value = false
+  }
+}
+
+function quotaText(value) {
+  return value === null ? '无限' : formatNumber(value)
+}
+
+async function loadPortalApiUsage() {
+  portalApiUsageController?.abort()
+  const controller = new AbortController()
+  portalApiUsageController = controller
+  portalApiUsageBusy.value = true
+  portalApiUsageError.value = ''
+  try {
+    const { data } = await apiService.post(`${apiBaseUrl.value}/detect/account/api-usage`, {}, {
+      signal: controller.signal,
+      timeout: 10000,
+      headers: { 'X-CSRF-Token': portalSession.value?.csrf_token || '' }
+    })
+    if (!controller.signal.aborted) portalApiUsage.value = data
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      portalApiUsageError.value = error.response?.status === 404
+        ? '当前服务尚未加载用量接口。服务更新后可刷新重试。'
+        : '暂时无法读取 API 用量，请刷新重试。'
+    }
+  } finally {
+    if (!controller.signal.aborted) portalApiUsageBusy.value = false
+  }
+}
+
+async function togglePortalOwnKey() {
+  portalOwnKeyNotice.value = ''
+  portalOwnKeyError.value = ''
+  if (portalOwnKeyPlaintext.value) {
+    clearTimeout(portalOwnKeyTimer)
+    portalOwnKeyPlaintext.value = ''
+    return
+  }
+  const controller = portalOwnKeyController
+  if (!controller || controller.signal.aborted || portalOwnKeyBusy.value) return
+  portalOwnKeyBusy.value = true
+  try {
+    const result = await portalAuthRequest('/auth/api-key/reveal', {}, { signal: controller.signal })
+    if (controller.signal.aborted) return
+    portalOwnKeyPlaintext.value = result.key
+    portalOwnKeyTimer = setTimeout(() => { portalOwnKeyPlaintext.value = '' }, 60000)
+  } catch (error) {
+    if (!controller.signal.aborted) handlePortalKeyError(error)
+  } finally {
+    if (!controller.signal.aborted) portalOwnKeyBusy.value = false
+  }
+}
+
+async function copyPortalOwnKey() {
+  if (!portalOwnKeyPlaintext.value) return
+  try {
+    await navigator.clipboard.writeText(portalOwnKeyPlaintext.value)
+    if (portalOwnKeyPlaintext.value) portalOwnKeyNotice.value = 'Key 已复制。'
+  } catch {
+    portalOwnKeyError.value = '复制失败，请手动选择并复制 Key。'
+  }
+}
+
+function formatTaskTime(value, type) {
+  if (!value) return '—'
+  return new Date(taskTimestamp(value, type)).toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })
+}
+
+function taskTimestamp(value, type) {
+  if (!value) return 0
+  const timestamp = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value)
+    ? value : `${value}${type === 'search' ? 'Z' : '+08:00'}`
+  return new Date(timestamp).getTime() || 0
+}
+
+function formatPortalKeyTime(value) {
+  return new Date(`${value}Z`).toLocaleString('zh-CN', { hour12: false })
+}
+
+async function openSampleReport(sha256, { updateHistory = true, tab = null } = {}) {
+  if (!/^[a-f\d]{64}$/i.test(sha256)) return
+  const requestedTab = tab || new URLSearchParams(window.location.search).get('tab')
+  const communityLink = requestedTab === 'community'
+  const canParticipate = portalSession.value?.user.capabilities?.includes('community.participate') === true
+  communityOnlyMode.value = !portalCanTrace.value && communityLink && canParticipate
+  if (!portalCanTrace.value && !communityOnlyMode.value) {
+    portalSearchMessage.value = '完整溯源报告需要账号具备公共溯源权限。'
+    return
+  }
+  if (updateHistory) {
+    const path = communityLink ? `/sample/${sha256}?tab=community` : `/sample/${sha256}`
+    window.history.pushState({ sampleReport: sha256 }, '', path)
+  }
+  activePortalPage.value = 'sample-report'
+  activeSampleReportTab.value = communityLink
+    ? 'community' : 'detection'
+  const normalizedSha = sha256.toLowerCase()
+  communitySampleSha.value = normalizedSha
+  communityLookupHash.value = normalizedSha
+  if (communityOnlyMode.value) {
+    cancelSampleReport()
+    sampleDetail.value = null
+    return
+  }
+  const hit = portalSearchResult.value?.hits?.find(item => item.sha256 === normalizedSha)
+  await loadSampleReport(normalizedSha, hit)
+}
+
+function openCommunityByHash() {
+  communityLookupError.value = ''
+  if (!portalSession.value) {
+    communityLookupError.value = '请先登录后查看样本讨论。'
+    return
+  }
+  if (!portalSession.value.user.capabilities?.includes('community.participate')) {
+    communityLookupError.value = '当前账号没有参与社区讨论的权限。'
+    return
+  }
+  if (!isValidCommunityHash.value) {
+    communityLookupError.value = '请输入完整的 64 位 SHA256。'
+    return
+  }
+  const sha256 = communityLookupHash.value.trim().toLowerCase()
+  communityLookupHash.value = sha256
+  communitySampleSha.value = sha256
+}
+
+function selectSampleReportTab(tab) {
+  activeSampleReportTab.value = tab
+  const url = new URL(window.location.href)
+  if (tab === 'community') url.searchParams.set('tab', 'community')
+  else url.searchParams.delete('tab')
+  window.history.replaceState(window.history.state, '', url)
+}
+
+function returnToSearch() {
+  cancelSampleReport()
+  if (window.history.state?.sampleReport) {
+    window.history.back()
+  } else {
+    window.history.pushState({}, '', '/')
+    activePortalPage.value = 'home'
+  }
+}
+
+function handleSampleReportPopState() {
+  const match = window.location.pathname.match(/^\/sample\/([a-f\d]{64})$/i)
+  if (match && portalUser.value) {
+    void openSampleReport(match[1], { updateHistory: false })
+    return
+  }
+  if (activePortalPage.value === 'sample-report') activePortalPage.value = 'home'
+}
+
+function formatReportTimestamp(value) {
+  if (!Number.isFinite(value)) return ''
+  const date = new Date(value * 1000)
+  return Number.isNaN(date.getTime()) ? '' : date.toISOString().replace('T', ' ').replace('.000Z', ' UTC')
+}
+
+function formatReport(value) {
+  return JSON.stringify(value, null, 2)
+}
+
+function flattenProcessTree(nodes, depth = 0) {
+  if (!Array.isArray(nodes)) return []
+  return nodes.flatMap(node => {
+    if (!node || typeof node !== 'object') return [String(node)]
+    const process = `${'　'.repeat(depth)}${node.name || '未知进程'}${node.process_id ? ` (PID ${node.process_id})` : ''}`
+    return [process, ...flattenProcessTree(node.children || [], depth + 1)]
+  })
+}
+
+function behaviorEvidenceLabel(event) {
+  if (typeof event === 'string') return event
+  if (!event || typeof event !== 'object') return String(event ?? '')
+  const preferred = event.command || event.command_line || event.path || event.file_path || event.hostname || event.name || event.description
+  if (preferred) return String(preferred)
+  return JSON.stringify(event)
+}
+
+function reportTypeLabel(type) {
+  return ({ file: '基础报告', behavior: '行为报告', mitre: 'ATT&CK 报告' })[type] || type
+}
+
+async function submitPortalSearch({ lookupUrl = false } = {}) {
+  const query = portalSearchQuery.value.trim()
+  const searchSession = portalSession.value
+  if (!query) {
+    portalSearchMessage.value = portalRole.value === 'user'
+      ? '请输入样本文件、URL 或 SHA256。'
+      : '输入 SHA256、URL、域名、IP 或威胁线索开始搜索。'
+    return
+  }
+
+  if (portalDetectedQueryType.value.key === 'restricted') {
+    portalSearchResult.value = null
+    portalSearchMessage.value = '普通用户可查询样本文件、URL 和 SHA256。此类搜索需要更高权限。'
+    return
+  }
+
+  const type = portalDetectedQueryType.value
+  const sampleDatabaseHashQuery = portalRole.value === 'user'
+    && type.key === 'hash' && type.label === 'SHA256'
+  if (loading.value) return
+  if (type.key === 'url' && !lookupUrl) {
+    await detectPortalUrl(query)
+    return
+  }
+  clearPortalUrlDetection()
+  resetResult()
+  portalAnalysisDismissed.value = false
+  portalSearchActive.value = true
+  portalSearchResult.value = null
+  const searchGeneration = ++portalSearchGeneration
+  activePortalPage.value = 'home'
+  portalSearchMessage.value = ''
+  searchBuilderOpen.value = false
+  portalSearchLoading.value = true
+  try {
+    let data
+    if (sampleDatabaseHashQuery) {
+      const response = await apiService.post(`${apiBaseUrl.value}/sample-search`,
+        { value: query.toLowerCase() }, {
+          timeout: 15000,
+          headers: { 'X-CSRF-Token': searchSession?.csrf_token || '' }
+        })
+      data = response.data
+    } else {
+      const params = new URLSearchParams({ type: type.key, q: query })
+      const response = await fetch(`/local-api/trace-search?${params.toString()}`)
+      data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.detail || '本地搜索服务暂不可用')
+    }
+    if (searchGeneration !== portalSearchGeneration || portalSession.value !== searchSession) return
+    if (sampleDatabaseHashQuery) {
+      portalSearchResult.value = null
+      portalSearchActive.value = false
+      setDetectionResult(data)
+    } else {
+      portalSearchResult.value = { query, type, ...data }
+    }
+    if (searchSession && portalSession.value === searchSession) {
+      try {
+        const bytes = crypto.getRandomValues(new Uint8Array(16))
+        const requestId = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+        const historyResponse = await fetch('/auth/tasks/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': searchSession.csrf_token },
+          body: JSON.stringify({ request_id: requestId, query })
+        })
+        if (!historyResponse.ok) throw new Error('保存失败')
+      } catch {
+        if (searchGeneration === portalSearchGeneration) portalSearchMessage.value = '查询已完成，任务记录保存失败。'
+      }
+    }
+  } catch (error) {
+    if (searchGeneration !== portalSearchGeneration) return
+    portalSearchResult.value = null
+    portalSearchMessage.value = error.response?.data?.detail || error.message || '本地搜索服务暂不可用'
+  } finally {
+    if (searchGeneration === portalSearchGeneration) portalSearchLoading.value = false
+  }
+}
+
+function clearPortalUrlDetection() {
+  portalUrlController?.abort()
+  portalUrlController = undefined
+  portalUrlDetection.value = null
+}
+
+async function detectPortalUrl(query) {
+  if (loading.value) return
+  returnToWorkbench()
+  portalAnalysisDismissed.value = false
+  searchBuilderOpen.value = false
+  const controller = new AbortController()
+  portalUrlController = controller
+  portalUrlDetection.value = { query, loading: true }
+  try {
+    const { data } = await apiService.post(`${apiBaseUrl.value}/dga/predict`, { input: query }, {
+      timeout: 120000, signal: controller.signal,
+      headers: { 'X-CSRF-Token': portalSession.value?.csrf_token || '' }
+    })
+    if (portalUrlController !== controller) return
+    if (!urlVerdictLabels[data?.verdict] || !Array.isArray(data.models) || data.models.length !== urlDgaModelCount) {
+      throw new Error('DGA 检测结果不完整，请稍后重试。')
+    }
+    portalUrlDetection.value = { query, result: data }
+  } catch (error) {
+    if (portalUrlController !== controller) return
+    const detail = error.response?.data?.detail
+    portalUrlDetection.value = { query, error: typeof detail === 'string' ? detail
+      : error.response ? 'DGA 检测服务暂不可用，请稍后重试。' : error.message || 'DGA 检测未完成。' }
+  }
+}
+
+function clearPortalSearchResult() {
+  portalSearchResult.value = null
+  portalSearchMessage.value = ''
+}
+
+function classifyPortalQuery(query) {
+  const value = query.trim()
+  const hash = value.match(/^(?:(md5|sha1|sha256)\s*:\s*)?([a-f\d]+)$/i)
+  if (hash && [32, 40, 64].includes(hash[2].length)) {
+    const algorithms = { 32: 'MD5', 40: 'SHA1', 64: 'SHA256' }
+    return { key: 'hash', label: hash[1]?.toUpperCase() || algorithms[hash[2].length] }
+  }
+
+  if (/^(?:https?:\/\/|ftp:\/\/|www\.)/i.test(value) || /\.[a-z]{2,}(?:[/?#].*|:\d+(?:[/?#].*)?)$/i.test(value)) {
+    return { key: 'url', label: 'URL' }
+  }
+
+  const ipv4 = value.match(/^(\d{1,3})(?:\.(\d{1,3})){3}$/)
+  if (ipv4 && value.split('.').every(part => Number(part) <= 255)) {
+    return { key: 'ip', label: 'IP 地址' }
+  }
+
+  if (/\.(?:exe|dll|sys|scr|msi|docx?|xlsx?|pdf|zip|7z|rar)$/i.test(value)) {
+    return { key: 'file', label: '文件名' }
+  }
+
+  if (/^(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}$/i.test(value)) {
+    return { key: 'domain', label: '域名' }
+  }
+
+  if (/^CVE-\d{4}-\d{4,}$/i.test(value)) {
+    return { key: 'cve', label: 'CVE' }
+  }
+
+  if (/^T\d{4}(?:\.\d{3})?$/i.test(value)) {
+    return { key: 'attack', label: 'ATT&CK 技术' }
+  }
+
+  return { key: 'intel', label: '威胁情报关键词' }
+}
+
+async function focusPortalSearch() {
+  returnToWorkbench()
+  activePortalPage.value = 'home'
+  await nextTick()
+  portalSearchInput.value?.focus()
+}
+
+const searchUploadMenu = ref(null)
+const searchBatchUpload = ref(null)
+
+function closeSearchUploadMenu(restoreFocus = false) {
+  const menu = searchUploadMenu.value
+  if (!menu?.open) return
+  menu.open = false
+  if (restoreFocus) menu.querySelector('summary')?.focus()
+}
+
+function leaveSearchUploadMenu(event) {
+  if (!event.currentTarget.contains(event.relatedTarget)) closeSearchUploadMenu()
+}
+
+function chooseSearchUpload(kind) {
+  closeSearchUploadMenu(true)
+  if (!loading.value) searchBatchUpload.value?.openPicker(kind)
+}
+
+async function selectSearchFile() {
+  portalSearchResult.value = null
+  portalSearchMessage.value = ''
+  activeToolTab.value = 'file'
+  await nextTick()
+  if (!loading.value) fileInput.value?.click()
+}
 
 let identityStorage
 try { identityStorage = window.localStorage } catch { /* Use page memory. */ }
@@ -312,13 +1974,27 @@ const detectionFailure = ref(null)
 const detectionAbort = new AbortController()
 const TASK_KEY = 'aidefender_detection_task'
 const TASK_PHASE_KEY = 'aidefender_detection_phase'
+function detectionContext() {
+  const session = portalSession.value
+  return { userId: session?.user.id ?? null, csrfToken: session?.csrf_token || '' }
+}
+function detectionStorageKey(key, context) {
+  return context.userId == null ? key : `${key}_user_${context.userId}`
+}
+function detectionContextIsCurrent(context) {
+  return (portalSession.value?.user.id ?? null) === context.userId
+}
+function detectionQueryPath(context) {
+  return context.userId == null ? '/detect/tasks/query' : '/detect/account/tasks/query'
+}
 const uploadResult = ref(null)
 const localFileInfo = ref(null)
 const apiBaseUrl = ref('/api-backend')
 installSecureTransport(apiService, apiBaseUrl.value)
 const modelService = ref({ connected: false, ready: false, model_count: 0 })
 const checkingModels = ref(true)
-const stats = ref({ available: false, reason: '启动后正在读取统计数据' })
+const stats = ref({ available: false, reason: '正在读取样本库统计…' })
+const statsLoading = ref(false)
 let modelHealthTimer
 const fileInput = ref(null)
 const resultSection = ref(null)
@@ -350,12 +2026,11 @@ const peInfo = computed(() => uploadResult.value?.pe_info || {})
 
 const sampleTotal = computed(() => Number(stats.value.samples?.malicious_total || 0) + Number(stats.value.samples?.benign_total || 0))
 
-const sampleDonutStyle = computed(() => {
-  const total = sampleTotal.value
-  const maliciousPercent = total > 0 ? (Number(stats.value.samples?.malicious_total || 0) / total) * 100 : 0
-  const benignEnd = total > 0 ? 100 : 0
-  return { background: `conic-gradient(#ff596d 0% ${maliciousPercent}%, #35c89b ${maliciousPercent}% ${benignEnd}%, #27354b ${benignEnd}% 100%)` }
-})
+const sampleShareFormat = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2 })
+const sampleMix = computed(() => [
+  { kind: 'malicious', label: '恶意样本', count: Number(stats.value.samples?.malicious_total || 0) },
+  { kind: 'benign', label: '良性样本', count: Number(stats.value.samples?.benign_total || 0) }
+].map(item => ({ ...item, percent: sampleTotal.value ? item.count / sampleTotal.value * 100 : 0 })))
 
 const monthlyChart = computed(() => {
   const sampleRows = stats.value.samples?.monthly || []
@@ -417,9 +2092,27 @@ const maliciousCount = computed(() => modelRows.value.filter(row => row.result =
 const safeCount = computed(() => modelRows.value.filter(row => row.result === 'Benign').length)
 const incompleteCount = computed(() => modelRows.value.filter(row => !['Malicious', 'Benign'].includes(row.result)).length)
 
+watch([activePortalPage, portalSession, portalAnalysisVisible], ([page, session, analysisVisible]) => {
+  clearPortalOwnKey()
+  clearPortalApiUsage()
+  clearPortalAdmin()
+  if (page === 'admin' && session) void loadPortalAdmin()
+  if (page === 'api-keys' && session) {
+    void loadPortalOwnKey()
+    void loadPortalApiUsage()
+  }
+  resetTaskLists()
+  if (session && (page === 'tasks' || (page === 'home' && !analysisVisible))) {
+    void loadPortalTasks()
+    void loadPortalDetections()
+  }
+})
+
 onMounted(async () => {
+  await restorePortalSession()
   window.addEventListener('pagehide', notifyPageLeave)
-  loading.value = Boolean(localStorage.getItem(TASK_KEY))
+  window.addEventListener('popstate', handleSampleReportPopState)
+  loading.value = Boolean(localStorage.getItem(detectionStorageKey(TASK_KEY, detectionContext())))
   if (loading.value) modelsOpen.value = []
   await loadConfig()
   try {
@@ -431,18 +2124,27 @@ onMounted(async () => {
   await restoreDetectionTask()
 })
 onUnmounted(() => {
+  portalAdminController?.abort()
+  clearPortalOwnKey()
+  clearPortalApiUsage()
+  clearInterval(portalCodeTimer)
+  cancelSampleReport()
   notifyPageLeave()
   window.removeEventListener('pagehide', notifyPageLeave)
+  window.removeEventListener('popstate', handleSampleReportPopState)
   detectionAbort.abort()
   window.clearInterval(modelHealthTimer)
 })
 
 function notifyPageLeave() {
+  clearPortalOwnKey()
+  clearPortalApiUsage()
+  if (portalSession.value) return
   const taskId = localStorage.getItem(TASK_KEY)
   if (loading.value && taskId && window.nkamgSecureFetch) {
     window.nkamgSecureFetch(`${apiBaseUrl.value}/detect/tasks/leave`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(portalSession.value ? { 'X-CSRF-Token': portalSession.value.csrf_token } : {}) },
       body: JSON.stringify({ task_id: taskId }),
       keepalive: true
     }).catch(() => {})
@@ -485,11 +2187,16 @@ async function loadModels() {
 }
 
 async function loadStats() {
+  if (statsLoading.value) return
+  statsLoading.value = true
+  stats.value = { available: false, reason: '正在读取样本库统计…' }
   try {
-    const response = await apiService.get(`${apiBaseUrl.value}/stats`, { timeout: 15000 })
-    stats.value = response.data || stats.value
+    const { data } = await apiService.get(`${apiBaseUrl.value}/public/stats`, { timeout: 15000 })
+    stats.value = data?.available === true ? data : { available: false, reason: '样本库统计暂不可用' }
   } catch {
-    stats.value = { available: false, reason: '统计接口暂不可用' }
+    stats.value = { available: false, reason: '暂时无法读取样本库统计' }
+  } finally {
+    statsLoading.value = false
   }
 }
 
@@ -512,7 +2219,46 @@ function parseIni(text) {
   return result
 }
 
+function returnToWorkbench() {
+  clearPortalUrlDetection()
+  portalSearchGeneration += 1
+  portalSearchLoading.value = false
+  portalSearchActive.value = false
+  portalSearchResult.value = null
+  portalSearchMessage.value = ''
+  portalAnalysisDismissed.value = true
+  if (!loading.value) resetResult()
+  activePortalPage.value = 'home'
+}
+
+function returnFromDetection() {
+  const batchId = reportBatchId.value
+  returnToWorkbench()
+  if (batchId) openBatchTasks(batchId, true)
+}
+
+function openBatchDetectionReport({ batchId, item }) {
+  if (loading.value || !portalCanBatch.value || !item.result) return
+  returnToWorkbench()
+  reportBatchId.value = batchId
+  portalAnalysisDismissed.value = false
+  const result = item.result
+  const verdict = result.is_malicious ? 'Malicious' : 'Benign'
+  setDetectionResult({
+    filename: item.relative_path,
+    sha256: item.sha256,
+    file_size: item.file_size,
+    file_type: 'PE',
+    is_pe: true,
+    pe_structure_checked: false,
+    detection_time: item.updated_at,
+    exe_result: result.exe_result || { '集成结果': { result: verdict } }
+  })
+  showSection.value = 'modelDetection'
+}
+
 function resetResult() {
+  reportBatchId.value = ''
   localFileInfo.value = null
   detectionFailure.value = null
   uploadResult.value = null
@@ -530,7 +2276,10 @@ async function searchSample() {
   searching.value = true
   modelsOpen.value = []
   try {
-    const response = await apiService.post(`${apiBaseUrl.value}/sample-search`, { value: hashQuery.value.toLowerCase() }, { timeout: 15000 })
+    const response = await apiService.post(`${apiBaseUrl.value}/sample-search`, { value: hashQuery.value.toLowerCase() }, {
+      timeout: 15000,
+      headers: { 'X-CSRF-Token': portalSession.value?.csrf_token || '' }
+    })
     setDetectionResult(response.data)
     ElMessage.success(response.data.database_hit ? '判断恶意' : response.data.record_found ? '已有检测结果' : 'SHA256查询未命中，不代表安全')
   } catch (error) {
@@ -568,44 +2317,52 @@ async function uploadFile(file) {
     ElMessage.warning(`文件超过大小限制：${formatFileSize(maxUploadSize.value)}`)
     return
   }
+  returnToWorkbench()
+  portalAnalysisDismissed.value = false
   resetResult()
   modelsOpen.value = []
   loading.value = true
   const randomBytes = new Uint8Array(16)
   window.crypto.getRandomValues(randomBytes)
   const requestId = Array.from(randomBytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  const context = detectionContext()
+  const taskKey = detectionStorageKey(TASK_KEY, context)
+  const phaseKey = detectionStorageKey(TASK_PHASE_KEY, context)
   // Save the request ID before uploading: refreshing after server acceptance
   // but before the POST response arrives can still recover the existing task.
-  localStorage.setItem(TASK_KEY, requestId)
-  localStorage.setItem(TASK_PHASE_KEY, 'preparing')
+  localStorage.setItem(taskKey, requestId)
+  localStorage.setItem(phaseKey, 'preparing')
   try {
     const response = await submitWithPreflight({ file, api: apiService, baseUrl: apiBaseUrl.value,
       requestId, hashFile, signal: detectionAbort.signal,
+      csrfToken: context.csrfToken, isCurrent: () => detectionContextIsCurrent(context),
       onFileInfo: info => { localFileInfo.value = info },
       onPhase: (phase, percent) => {
-        localStorage.setItem(TASK_PHASE_KEY, phase)
+        localStorage.setItem(phaseKey, phase)
         detectionMessage.value = phase === 'preparing' ? `正在读取文件${percent == null ? '' : ` · ${percent}%`}`
           : phase === 'preflight' ? '正在查询样本库…'
             : '正在上传并准备检测…'
       }
     })
+    if (!detectionContextIsCurrent(context)) return
     if (response.data?.task_id) {
-      localStorage.setItem(TASK_KEY, response.data.task_id)
-      localStorage.setItem(TASK_PHASE_KEY, 'accepted')
-      await pollDetectionTask(response.data.task_id)
+      localStorage.setItem(taskKey, response.data.task_id)
+      localStorage.setItem(phaseKey, 'accepted')
+      await pollDetectionTask(response.data.task_id, context)
     } else {
-      clearSavedTask()
+      clearSavedTask(context)
       setDetectionResult(response.data)
       ElMessage.success('检测完成')
     }
   } catch (error) {
     if (detectionAbort.signal.aborted) return
-    if (!error.response && localStorage.getItem(TASK_PHASE_KEY) === 'uploading') {
+    if (!detectionContextIsCurrent(context)) return
+    if (!error.response && localStorage.getItem(phaseKey) === 'uploading') {
       // A network failure does not prove the server rejected the upload.
-      await pollDetectionTask(requestId)
+      await pollDetectionTask(requestId, context)
       return
     }
-    clearSavedTask()
+    clearSavedTask(context)
     showDetectionFailure({ error: error.response?.data?.detail || error.message,
       error_code: error.response?.data?.error_code, retryable: error.response?.data?.retryable })
   } finally {
@@ -615,56 +2372,59 @@ async function uploadFile(file) {
 }
 
 async function restoreDetectionTask() {
-  const taskId = localStorage.getItem(TASK_KEY)
+  const context = detectionContext()
+  const taskId = localStorage.getItem(detectionStorageKey(TASK_KEY, context))
   if (!taskId) return
   try {
-    const { data } = await apiService.post(`${apiBaseUrl.value}/detect/tasks/query`, { task_id: taskId }, { timeout: 10000 })
+    const { data } = await apiService.post(`${apiBaseUrl.value}${detectionQueryPath(context)}`, { task_id: taskId }, { timeout: 10000 })
+    if (!detectionContextIsCurrent(context)) return
     if (['failed', 'cancelled'].includes(data?.status)) {
       showDetectionFailure(data)
       loading.value = false
       return
     }
     if (data?.status === 'completed') {
-      clearSavedTask()
+      clearSavedTask(context)
       loading.value = false
-      resetResult()
+      setDetectionResult(data.result || {})
       return
     }
   } catch (error) {
-    if (error.response?.status === 404 && localStorage.getItem(TASK_PHASE_KEY) !== 'uploading') {
-      clearSavedTask()
+    if (!detectionContextIsCurrent(context)) return
+    if (error.response?.status === 404 && localStorage.getItem(detectionStorageKey(TASK_PHASE_KEY, context)) !== 'uploading') {
+      clearSavedTask(context)
       loading.value = false
       resetResult()
       return
     }
   }
-  await pollDetectionTask(taskId)
+  await pollDetectionTask(taskId, context)
 }
 
-function clearSavedTask() {
-  localStorage.removeItem(TASK_KEY)
-  localStorage.removeItem(TASK_PHASE_KEY)
+function clearSavedTask(context) {
+  localStorage.removeItem(detectionStorageKey(TASK_KEY, context))
+  localStorage.removeItem(detectionStorageKey(TASK_PHASE_KEY, context))
 }
 
-async function pollDetectionTask(taskId) {
+async function pollDetectionTask(taskId, context) {
   loading.value = true
   let missingCount = 0
   let connectionErrors = 0
   try {
-    while (!detectionAbort.signal.aborted) {
+    while (!detectionAbort.signal.aborted && detectionContextIsCurrent(context)) {
       let response
       try {
-        response = await apiService.post(`${apiBaseUrl.value}/detect/tasks/query`, { task_id: taskId }, {
+        response = await apiService.post(`${apiBaseUrl.value}${detectionQueryPath(context)}`, { task_id: taskId }, {
           timeout: 15000, signal: detectionAbort.signal
         })
         missingCount = 0
         connectionErrors = 0
       } catch (error) {
-        if (detectionAbort.signal.aborted) return
+        if (detectionAbort.signal.aborted || !detectionContextIsCurrent(context)) return
         if (error.response?.status === 404) {
-          const uploading = localStorage.getItem(TASK_PHASE_KEY) === 'uploading'
+          const uploading = localStorage.getItem(detectionStorageKey(TASK_PHASE_KEY, context)) === 'uploading'
           if (!uploading || ++missingCount >= 12) {
-            clearSavedTask()
+            clearSavedTask(context)
             throw new Error(uploading ? '上传是否被接收尚未确认；未自动重复上传，请联系管理员检查。' : '检测记录不存在或已过期；未自动重复上传。')
           }
         } else if (error.response && error.response.status < 500 && error.response.status !== 429) {
@@ -675,10 +2435,11 @@ async function pollDetectionTask(taskId) {
         await new Promise(resolve => window.setTimeout(resolve, 3000))
         continue
       }
+      if (!detectionContextIsCurrent(context)) return
       const task = response.data || {}
       if (task.status === 'completed') {
         setDetectionResult(task.result || {})
-        clearSavedTask()
+        clearSavedTask(context)
         ElMessage.success('检测完成')
         return
       }
@@ -686,7 +2447,7 @@ async function pollDetectionTask(taskId) {
         showDetectionFailure(task)
         return
       }
-      localStorage.setItem(TASK_PHASE_KEY, 'accepted')
+      localStorage.setItem(detectionStorageKey(TASK_PHASE_KEY, context), 'accepted')
       if (task.progress?.models) {
         const labels = { waiting: '等待中', running: '正在检测', timeout: '超时', error: '失败', unavailable: '不可用', skipped: '已跳过' }
         const results = Object.fromEntries(task.progress.models.map(item => [item.model, {

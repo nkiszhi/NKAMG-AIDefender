@@ -37,7 +37,7 @@ from app.secure_transport import (
 
 PUBLIC_ROUTES = {b"/health", b"/model-health", b"/transport/public-key"}
 SENSITIVE_PREFIXES = (
-    b"/detect", b"/api/v1/detect", b"/sample-search", b"/dga", b"/url",
+    b"/detect", b"/api/v1/detect", b"/api/v2/detect", b"/samples/", b"/sample-search", b"/dga", b"/url",
 )
 
 

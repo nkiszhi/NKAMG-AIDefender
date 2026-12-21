@@ -44,6 +44,7 @@ test('HTTP-context client encrypts request metadata/body and decrypts response',
     const headers = new Headers(options.headers)
     assert.equal(headers.get('X-NKAMG-Encrypted'), 'v1')
     assert.equal(headers.has('X-Detection-ID'), false)
+    assert.equal(headers.has('Authorization'), false)
     const sessionKey = keys.privateKey.decrypt(
       forge.util.decode64(headers.get('X-NKAMG-Encrypted-Key')), 'RSA-OAEP',
       { md: forge.md.sha256.create(), mgf1: { md: forge.md.sha256.create() } })
@@ -57,7 +58,11 @@ test('HTTP-context client encrypts request metadata/body and decrypts response',
     const metadataNonce = forge.util.decode64(headers.get('X-NKAMG-Encrypted-Metadata-Nonce'))
     const metadata = decryptGcm(sessionKey, metadataNonce, metadataSealed.slice(0, -16),
       metadataSealed.slice(-16), `META\nPOST\n${path}`)
-    assert.deepEqual(JSON.parse(metadata), { 'x-detection-id': 'a'.repeat(32) })
+    assert.deepEqual(JSON.parse(metadata), {
+      'x-detection-id': 'a'.repeat(32),
+      'x-csrf-token': 'session-csrf-token',
+      authorization: 'Bearer aid_' + 'k'.repeat(43)
+    })
     checkedRequest = true
 
     const responseNonce = forge.random.getBytesSync(12)
@@ -73,7 +78,12 @@ test('HTTP-context client encrypts request metadata/body and decrypts response',
   try {
     const response = await secureFetch('/api-backend/api/v1/detect?wait_seconds=0', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Detection-ID': 'a'.repeat(32) },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Detection-ID': 'a'.repeat(32),
+        'X-CSRF-Token': 'session-csrf-token',
+        Authorization: 'Bearer aid_' + 'k'.repeat(43)
+      },
       body: JSON.stringify({ input: 'https://example.test/file' })
     }, '/api-backend')
     assert.equal(response.status, 200)

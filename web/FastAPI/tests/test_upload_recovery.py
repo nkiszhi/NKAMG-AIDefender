@@ -53,6 +53,8 @@ class UploadRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         patch.object(main,'_api_uploads_inflight',0)]
         for p in self.patches: p.start()
         app = FastAPI()
+        app.dependency_overrides[main._api_key_identity] = lambda: {
+            'user_id': 1, 'policy': {'minute_limit': None, 'daily_limit': None, 'lifetime_limit': None}}
         app.add_api_route('/api/v1/detect', main.api_detect, methods=['POST'])
         async def passthrough(request, call_next): return await call_next(request)
         app.add_middleware(BaseHTTPMiddleware, dispatch=passthrough)
@@ -99,7 +101,7 @@ class UploadRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(main._api_uploads_inflight,2)
                 rejected,_=await collect(self.guard,self.complete_receive(),scope('3'*32))
                 self.assertEqual(response(rejected)[0],[429])
-                self.assertEqual(dict(rejected[0]['headers'])[b'retry-after'],b'60')
+                self.assertEqual(dict(rejected[0]['headers'])[b'retry-after'],b'30')
                 finished=await asyncio.wait_for(asyncio.gather(*tasks),2)
                 for messages, request_scope in finished:
                     statuses,payload=response(messages)

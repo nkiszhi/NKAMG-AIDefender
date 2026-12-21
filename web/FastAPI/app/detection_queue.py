@@ -8,6 +8,9 @@ from datetime import datetime, timedelta
 from contextlib import contextmanager
 from pathlib import Path
 from app import detection_metrics
+from app import detection_notifications
+from app import detection_batches
+from app import api_quota
 
 
 class QueueFull(Exception):
@@ -38,6 +41,9 @@ class DetectionTaskStore:
                     connection.execute(f'ALTER TABLE detection_tasks ADD COLUMN {name} TEXT')
             if 'request_source' not in columns:
                 connection.execute("ALTER TABLE detection_tasks ADD COLUMN request_source TEXT NOT NULL DEFAULT 'web'")
+            if 'owner_user_id' not in columns:
+                connection.execute('ALTER TABLE detection_tasks ADD COLUMN owner_user_id INTEGER')
+            connection.execute('CREATE INDEX IF NOT EXISTS task_owner ON detection_tasks(request_source, owner_user_id)')
             for name, definition in [('sha256', 'TEXT'), ('file_size', 'INTEGER NOT NULL DEFAULT 0'),
                                      ('error_code', 'TEXT'), ('retryable', 'INTEGER')]:
                 if name not in columns:
@@ -50,6 +56,9 @@ class DetectionTaskStore:
                 endpoint TEXT PRIMARY KEY, generation_json TEXT NOT NULL, until_epoch REAL NOT NULL)''')
             connection.execute("UPDATE detection_tasks SET client_seen_at=created_at WHERE client_seen_at IS NULL")
             detection_metrics.initialize(connection)
+            detection_notifications.initialize(connection)
+            detection_batches.initialize(connection)
+            api_quota.initialize(connection)
 
     @contextmanager
     def _connect(self):
@@ -64,52 +73,88 @@ class DetectionTaskStore:
     def recover(self):
         # Call only after acquiring the process lease, never during import.
         with self._lock, self._connect() as connection:
-            rows = connection.execute("SELECT task_id FROM detection_tasks WHERE status='running'").fetchall()
+            connection.execute('BEGIN IMMEDIATE')
+            rows = connection.execute("SELECT task_id,request_source FROM detection_tasks WHERE status='running'").fetchall()
+            interrupted = 0
             for row in rows:
+                if row['request_source'] == 'batch':
+                    attempt = connection.execute('SELECT status FROM detection_batch_attempts WHERE task_id=?',
+                                                 (row['task_id'],)).fetchone()
+                    if attempt['status'] == 'preparing':
+                        detection_batches.finish_attempt(connection, row['task_id'], 'deferred')
+                    else:
+                        detection_batches.finish_attempt(connection, row['task_id'], 'needs_review',
+                                                         error_code='MODEL_STATUS_UNKNOWN')
+                        interrupted += 1
+                    continue
+                interrupted += 1
                 connection.execute("UPDATE detection_tasks SET status='failed',error=?,error_code='MODEL_STATUS_UNKNOWN',retryable=0,updated_at=? WHERE task_id=?",
                                    ('Web 服务曾中断，无法确认模型是否完成；未自动重放样本。', datetime.now().isoformat(), row['task_id']))
                 detection_metrics.finish(connection, row['task_id'], status='failed')
-            return len(rows)
+                detection_notifications.enqueue(connection, row['task_id'])
+            return interrupted
 
     def set_metadata(self, task_id, sha256, file_size):
         with self._lock, self._connect() as connection:
             connection.execute('UPDATE detection_tasks SET sha256=?,file_size=? WHERE task_id=?',
                                (sha256, file_size, task_id))
 
-    def record_rejection(self, task_id, info, source, reason, code):
+    def record_rejection(self, task_id, info, source, reason, code, owner_user_id=None):
         now = datetime.now().isoformat()
         with self._lock, self._connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
             changed = connection.execute('''INSERT OR IGNORE INTO detection_tasks
-                (task_id,status,filename,file_path,created_at,updated_at,request_source,sha256,file_size,error,error_code,retryable)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
-                (task_id,'failed',info['filename'],'',now,now,source,info['sha256'],info['file_size'],reason,code,0))
+                (task_id,status,filename,file_path,created_at,updated_at,request_source,sha256,file_size,error,error_code,retryable,owner_user_id)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                (task_id,'failed',info['filename'],'',now,now,source,info['sha256'],info['file_size'],reason,code,0,owner_user_id))
             if changed.rowcount:
                 detection_metrics.begin(connection, task_id, info['sha256'])
                 detection_metrics.finish(connection, task_id, status='failed')
+                detection_notifications.enqueue(connection, task_id)
         return self.get(task_id)
 
-    def create(self, task_id, filename, file_path, capacity, sha256=None, request_source='web', file_size=0):
-        if request_source not in ('web', 'api'):
+    def create(self, task_id, filename, file_path, capacity, sha256=None, request_source='web', file_size=0, owner_user_id=None, api_policy=None):
+        if request_source not in ('web', 'api', 'account'):
             raise ValueError('Invalid request source')
+        if (request_source == 'account' and owner_user_id is None
+                or request_source == 'web' and owner_user_id is not None):
+            raise ValueError('Account tasks require an owner')
+        if request_source == 'api' and (owner_user_id is not None) != (api_policy is not None):
+            raise ValueError('Owned API tasks require a quota policy')
         now = datetime.now().isoformat(timespec='microseconds')
         with self._lock, self._connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
             existing = connection.execute('SELECT * FROM detection_tasks WHERE task_id=?', (task_id,)).fetchone()
             if existing:
+                if existing['request_source'] != request_source or existing['owner_user_id'] != owner_user_id:
+                    raise ValueError('Request ID belongs to another task')
+                if owner_user_id is not None and existing['sha256'] != sha256:
+                    raise ValueError('Request ID belongs to another file')
                 return dict(existing)
-            if request_source == 'api' and connection.execute('SELECT 1 FROM detection_metrics WHERE task_id=?', (task_id,)).fetchone():
+            if request_source in ('api', 'account') and connection.execute('SELECT 1 FROM detection_metrics WHERE task_id=?', (task_id,)).fetchone():
                 raise ExpiredRequest()
             count = connection.execute("SELECT COUNT(*) FROM detection_tasks WHERE status IN ('queued','running')").fetchone()[0]
             if count >= capacity:
                 raise QueueFull()
-            connection.execute('INSERT INTO detection_tasks(task_id,status,filename,file_path,created_at,updated_at,request_source) VALUES(?,?,?,?,?,?,?)',
-                               (task_id, 'queued', filename, str(file_path), now, now, request_source))
+            if api_policy is not None:
+                api_quota.charge(connection, owner_user_id, task_id, api_policy)
+            connection.execute('INSERT INTO detection_tasks(task_id,status,filename,file_path,created_at,updated_at,request_source,owner_user_id) VALUES(?,?,?,?,?,?,?,?)',
+                               (task_id, 'queued', filename, str(file_path), now, now, request_source, owner_user_id))
             connection.execute('UPDATE detection_tasks SET client_seen_at=? WHERE task_id=?', (now, task_id))
             connection.execute('UPDATE detection_tasks SET sha256=?,file_size=? WHERE task_id=?',
                                (sha256, max(0, int(file_size)), task_id))
             detection_metrics.begin(connection, task_id, sha256)
             return dict(connection.execute('SELECT * FROM detection_tasks WHERE task_id=?', (task_id,)).fetchone())
+
+    def limit_api_poll(self, owner_user_id, policy=None):
+        with self._lock, self._connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            api_quota.poll(connection, owner_user_id, policy)
+
+    def api_usage(self, owner_user_id, policy):
+        with self._connect() as connection:
+            connection.execute('BEGIN')
+            return api_quota.usage(connection, owner_user_id, policy)
 
     def get(self, task_id):
         with self._lock, self._connect() as connection:
@@ -126,10 +171,47 @@ class DetectionTaskStore:
         if result['status'] == 'queued':
             result['tasks_ahead'] = ahead
             result['queue_position'] = ahead + 1
-        if result['status'] in {'completed', 'failed', 'cancelled'}:
+        if result['request_source'] != 'account' and result['status'] in {'completed', 'failed', 'cancelled'}:
             if (datetime.now() - datetime.fromisoformat(result['updated_at'])).total_seconds() > self.ttl_seconds:
                 return None
         return result
+
+    def get_for_owner(self, task_id, owner_user_id):
+        row = self.get(task_id)
+        if not row or row['request_source'] not in {'account', 'api'} or row['owner_user_id'] != owner_user_id:
+            return None
+        return row
+
+    def list_for_owner(self, owner_user_id, limit, before_id=None, q='', status='', start_at=None, end_at=None):
+        conditions = ["request_source IN ('account','api')", 'owner_user_id=?']
+        parameters = [owner_user_id]
+        if before_id is not None:
+            conditions.append('rowid < ?')
+            parameters.append(before_id)
+        if q:
+            escaped = q.replace('!', '!!').replace('%', '!%').replace('_', '!_')
+            conditions.append("(filename LIKE ? ESCAPE '!' OR sha256 LIKE ? ESCAPE '!')")
+            parameters.extend([f'%{escaped}%', f'%{escaped}%'])
+        if status:
+            conditions.append('status=?')
+            parameters.append(status)
+        if start_at:
+            conditions.append('created_at>=?')
+            parameters.append(start_at)
+        if end_at:
+            conditions.append('created_at<?')
+            parameters.append(end_at)
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                'SELECT rowid AS id,task_id,status,filename,sha256,created_at,updated_at, '
+                '(SELECT status FROM detection_notifications n WHERE n.task_id=detection_tasks.task_id) AS notification_status '
+                'FROM detection_tasks WHERE ' + ' AND '.join(conditions) + ' ORDER BY rowid DESC LIMIT ?',
+                (*parameters, limit + 1)).fetchall()
+        items = [dict(row) for row in rows[:limit]]
+        for item in items:
+            for field in ('created_at', 'updated_at'):
+                item[field] = datetime.fromisoformat(item[field]).astimezone().isoformat()
+        return {'tasks': items, 'next_before_id': items[-1]['id'] if len(rows) > limit else None}
 
     def heartbeat(self, task_id):
         with self._lock, self._connect() as connection:
@@ -161,14 +243,19 @@ class DetectionTaskStore:
             connection.execute("UPDATE detection_tasks SET progress_json=? WHERE task_id=? AND status='running'",
                                (json.dumps(progress, ensure_ascii=False), task_id))
 
-    def claim_next(self, max_concurrent=2, large_threshold=100 * 1024 * 1024):
+    def claim_next(self, max_concurrent=2, large_threshold=100 * 1024 * 1024, batch_capacity=None):
         with self._lock, self._connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
             running = connection.execute("SELECT file_size,sha256 FROM detection_tasks WHERE status='running'").fetchall()
             if len(running) >= max_concurrent or any(r['file_size'] >= large_threshold for r in running):
                 return None
-            row = connection.execute("SELECT * FROM detection_tasks WHERE status='queued' AND (request_source='api' OR (client_left_at IS NULL AND client_seen_at>=?)) ORDER BY rowid LIMIT 1",
-                                     ((datetime.now()-timedelta(seconds=120)).isoformat(),)).fetchone()
+            if batch_capacity is not None:
+                detection_batches.enqueue_next(connection, batch_capacity)
+            row = connection.execute("""SELECT * FROM detection_tasks WHERE status='queued'
+                AND (request_source IN ('api','account') OR (request_source='batch' AND ? IS NOT NULL)
+                    OR (request_source='web' AND client_left_at IS NULL AND client_seen_at>=?))
+                ORDER BY rowid LIMIT 1""",
+                (batch_capacity, (datetime.now()-timedelta(seconds=120)).isoformat())).fetchone()
             if not row:
                 return None
             # FIFO head blocks new small jobs, so a large sample cannot starve.
@@ -177,16 +264,37 @@ class DetectionTaskStore:
                 return None
             connection.execute("UPDATE detection_tasks SET status='running',updated_at=? WHERE task_id=?",
                                (datetime.now().isoformat(), row['task_id']))
+            if row['request_source'] == 'batch':
+                detection_batches.start_attempt(connection, row['task_id'])
             return dict(row)
+
+    def mark_batch_submitted(self, task_id, model_path):
+        with self._lock, self._connect() as connection:
+            changed = connection.execute("""UPDATE detection_batch_attempts
+                SET status='submitted',model_path=?,updated_at=?
+                WHERE task_id=? AND status='preparing'""",
+                (model_path, detection_batches._now(), task_id))
+            if not changed.rowcount:
+                raise RuntimeError('Batch attempt is no longer preparing')
+
+    def finish_batch_attempt(self, task_id, status, **outcome):
+        with self._lock, self._connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            current = connection.execute('SELECT status FROM detection_batch_attempts WHERE task_id=?',
+                                         (task_id,)).fetchone()
+            if current and current['status'] in ('preparing', 'submitted'):
+                detection_batches.finish_attempt(connection, task_id, status, **outcome)
 
     def set_status(self, task_id, status, error=None, error_code=None, retryable=None):
         with self._lock, self._connect() as connection:
-            changed = connection.execute('UPDATE detection_tasks SET status=?,error=?,updated_at=? WHERE task_id=?',
+            changed = connection.execute('''UPDATE detection_tasks SET status=?,error=?,updated_at=? WHERE task_id=?
+                                         AND (request_source!='account' OR status IN ('queued','running'))''',
                                          (status, error, datetime.now().isoformat(), task_id))
             if changed.rowcount and status in ('failed', 'cancelled'):
                 connection.execute('UPDATE detection_tasks SET error_code=?,retryable=? WHERE task_id=?',
                                    (error_code, None if retryable is None else int(retryable), task_id))
                 detection_metrics.finish(connection, task_id, status=status)
+                detection_notifications.enqueue(connection, task_id)
 
     def remember_memory_failure(self, task_id, revision, reason):
         with self._lock, self._connect() as connection:
@@ -231,20 +339,23 @@ class DetectionTaskStore:
     def expire_waiting(self, seconds):
         cutoff = (datetime.now() - timedelta(seconds=seconds)).isoformat()
         with self._lock, self._connect() as connection:
-            rows = connection.execute("SELECT task_id,file_path FROM detection_tasks WHERE status='queued' AND created_at<?",
+            rows = connection.execute("SELECT task_id,file_path FROM detection_tasks WHERE status='queued' AND request_source!='batch' AND created_at<?",
                                       (cutoff,)).fetchall()
             for row in rows:
                 connection.execute("UPDATE detection_tasks SET status='failed',error=?,error_code='QUEUE_TIMEOUT',retryable=1,updated_at=? WHERE task_id=?",
                                    ('等待模型服务超过时限，本次任务未完成。', datetime.now().isoformat(), row['task_id']))
                 detection_metrics.finish(connection, row['task_id'], status='failed')
+                detection_notifications.enqueue(connection, row['task_id'])
             return [r['file_path'] for r in rows]
 
     def complete(self, task_id, result):
         with self._lock, self._connect() as connection:
-            changed = connection.execute("UPDATE detection_tasks SET status='completed',result_json=?,error=NULL,updated_at=? WHERE task_id=?",
+            changed = connection.execute("""UPDATE detection_tasks SET status='completed',result_json=?,error=NULL,updated_at=? WHERE task_id=?
+                                         AND (request_source!='account' OR status IN ('queued','running'))""",
                                          (json.dumps(result, ensure_ascii=False, default=str), datetime.now().isoformat(), task_id))
             if changed.rowcount:
                 detection_metrics.finish(connection, task_id, result)
+                detection_notifications.enqueue(connection, task_id)
 
     def record_direct_result(self, task_id, result):
         with self._lock, self._connect() as connection:
@@ -256,7 +367,7 @@ class DetectionTaskStore:
             connection.execute('BEGIN IMMEDIATE')
             existing = connection.execute('SELECT * FROM detection_tasks WHERE task_id=?', (task_id,)).fetchone()
             if existing:
-                if existing['sha256'] != result['sha256']:
+                if existing['request_source'] != 'web' or existing['sha256'] != result['sha256']:
                     raise ValueError('Request ID belongs to another SHA256')
                 return dict(existing)
             if connection.execute('SELECT 1 FROM detection_metrics WHERE task_id=?', (task_id,)).fetchone():
@@ -269,6 +380,30 @@ class DetectionTaskStore:
                 (task_id,result['filename'],json.dumps(result,ensure_ascii=False),now,now,
                  result['sha256'],result['file_size'],now))
             detection_metrics.finish(connection, task_id, result)
+            return dict(connection.execute('SELECT * FROM detection_tasks WHERE task_id=?', (task_id,)).fetchone())
+
+    def record_account_result(self, task_id, owner_user_id, info, result=None, error=None, error_code=None):
+        now = datetime.now().isoformat()
+        with self._lock, self._connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            existing = connection.execute('SELECT * FROM detection_tasks WHERE task_id=?', (task_id,)).fetchone()
+            if existing:
+                if (existing['request_source'] != 'account' or existing['owner_user_id'] != owner_user_id
+                        or existing['sha256'] != info['sha256']):
+                    raise ValueError('Request ID belongs to another task')
+                return dict(existing)
+            if connection.execute('SELECT 1 FROM detection_metrics WHERE task_id=?', (task_id,)).fetchone():
+                raise ExpiredRequest()
+            status = 'failed' if error else 'completed'
+            connection.execute('''INSERT INTO detection_tasks
+                (task_id,status,filename,file_path,result_json,error,error_code,retryable,
+                 created_at,updated_at,request_source,owner_user_id,sha256,file_size,client_seen_at)
+                VALUES (?,?,?,'',?,?,?,?,?,?,'account',?,?,?,?)''',
+                (task_id, status, info['filename'], json.dumps(result, ensure_ascii=False, default=str) if result else None,
+                 error, error_code, 0 if error else None, now, now, owner_user_id, info['sha256'], info['file_size'], now))
+            detection_metrics.begin(connection, task_id, info['sha256'])
+            detection_metrics.finish(connection, task_id, result, status=status)
+            detection_notifications.enqueue(connection, task_id)
             return dict(connection.execute('SELECT * FROM detection_tasks WHERE task_id=?', (task_id,)).fetchone())
 
     def request_was_recorded(self, task_id):
@@ -292,11 +427,18 @@ class DetectionTaskStore:
             query_id = detection_metrics.begin_hash_query(connection, hash_type, value)
             detection_metrics.finish_hash_query(connection, query_id, outcome, sample_sha256)
 
+    def limit_resource_poll(self, owner, scope, policy=None):
+        try:
+            with self._lock, self._connect() as connection:
+                api_quota.poll_resource(connection, owner, scope, policy)
+        except api_quota.QuotaExceeded as error:
+            raise QuotaExceeded(str(error), error.retry_after) from None
+
     def cleanup(self):
         cutoff = (datetime.now() - timedelta(seconds=self.ttl_seconds)).isoformat()
         with self._lock, self._connect() as connection:
-            rows = connection.execute("SELECT file_path FROM detection_tasks WHERE status IN ('completed','failed','cancelled') AND updated_at<?", (cutoff,)).fetchall()
-            connection.execute("DELETE FROM detection_tasks WHERE status IN ('completed','failed','cancelled') AND updated_at<?", (cutoff,))
+            rows = connection.execute("SELECT file_path FROM detection_tasks WHERE request_source!='account' AND status IN ('completed','failed','cancelled') AND updated_at<?", (cutoff,)).fetchall()
+            connection.execute("DELETE FROM detection_tasks WHERE request_source!='account' AND status IN ('completed','failed','cancelled') AND updated_at<?", (cutoff,))
         return [row['file_path'] for row in rows if row['file_path']]
 
     def orphan_paths(self, upload_dir, cutoff_timestamp):
@@ -304,6 +446,8 @@ class DetectionTaskStore:
         with self._lock, self._connect() as connection:
             active = {str(Path(row['file_path']).resolve()) for row in connection.execute(
                 "SELECT file_path FROM detection_tasks WHERE status IN ('queued','running')")}
+            active.update(str(Path(row['file_path']).resolve()) for row in connection.execute(
+                'SELECT file_path FROM detection_batch_items WHERE file_path IS NOT NULL'))
             paths = []
             for path in Path(upload_dir).iterdir():
                 if not re.fullmatch(r'(?:[0-9a-f]{64}-[0-9a-f]{32}|\.upload-[0-9]+-[0-9a-f]{32})', path.name):

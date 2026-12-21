@@ -37,6 +37,13 @@ class HTTPGuardTests(unittest.TestCase):
         messages = self.request(PublicAPIGuard(forbidden, 10), headers=[(b'content-length', b'11')])
         self.assertEqual(messages[0]['status'], 413)
 
+    def test_external_api_body_is_bounded(self):
+        async def forbidden(*args):
+            self.fail('Application must not parse oversized API request')
+        messages = self.request(PublicAPIGuard(forbidden, 10),
+                                headers=[(b'content-length', b'11')], path='/api/v1/detect')
+        self.assertEqual(messages[0]['status'], 413)
+
     def test_chunked_and_underreported_body_cannot_bypass_limit(self):
         for headers in ([], [(b'content-length', b'1')]):
             messages = self.request(PublicAPIGuard(self.consume, 10), [b'a'*6, b'b'*6], headers)

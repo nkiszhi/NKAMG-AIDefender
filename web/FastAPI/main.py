@@ -7,22 +7,30 @@ import json
 import uuid
 import re
 import time as monotonic_time
+import tempfile
+import shutil
+import pyzipper
 from contextlib import asynccontextmanager
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field
 
-from fastapi import FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, StreamingResponse
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.codefender_client import DEFAULT_MODEL_NAMES, ModelServiceBusy, scan_file, _endpoint_pool
 from app import model_runtime
 from app.config import settings
+from app.platform_auth import router as platform_auth_router, require_capability, service as platform_service, check_origin
+from app.platform_sessions import COOKIE_NAME, SessionService
+from app.api_access import ApiKeyService
+from app.api_quota import QuotaExceeded
+from app.apt_samples import AptSampleStore
 from app.http_guard import PublicAPIGuard, BrowserUploadLimit
 from app.upload_form import single_file_form
 from app.file_info import save_upload, UploadStorageFull
@@ -30,7 +38,10 @@ from app.sample_repository import SampleRepository, identify_hash
 from app.stored_results import saved_model_payload
 from app.aidpe_result_store import ResultOutbox, PrimaryResultWriter, archive_detected_sample, sha256_file
 from app.stats_repository import StatsRepository
+from app.batch_model import BatchDeferred, BatchInputFailure, BatchUnknown, scan_batch_item
 from app.detection_queue import DetectionTaskStore, ProcessLease, QueueFull, ExpiredRequest
+from app.detection_notifications import NotificationDelivery, delivery_enabled
+from app.batch_routes import create_batch_router
 from app.secure_transport_middleware import SecureTransportMiddleware
 from app.secure_transport import load_private_key, public_key_pem
 
@@ -54,6 +65,15 @@ class WebTaskQuery(BaseModel):
     task_id: str = Field(min_length=32, max_length=32, pattern=r'^[a-f0-9]{32}$')
 
 
+class AccountTaskListQuery(BaseModel):
+    limit: int = Field(default=50, ge=1, le=100)
+    before_id: int | None = Field(default=None, gt=0)
+    q: str = Field(default='', max_length=512)
+    status: Literal['', 'queued', 'running', 'completed', 'failed', 'cancelled'] = ''
+    date_from: date | None = None
+    date_to: date | None = None
+
+
 class ApiTaskQuery(BaseModel):
     task_id: str = Field(min_length=32, max_length=32, pattern=r'^[a-f0-9]{32}$')
     wait_seconds: int = Field(default=0, ge=0, le=3600)
@@ -67,6 +87,10 @@ aidpe_writer = PrimaryResultWriter(settings)
 task_store = DetectionTaskStore(
     Path(__file__).resolve().parent / "data" / "detection_tasks.sqlite3",
     settings.task_ttl_seconds,
+)
+apt_sample_store = AptSampleStore(
+    settings.apt_sample_root, task_store.path,
+    settings.apt_daily_file_limit, settings.apt_daily_byte_limit,
 )
 task_wakeup = asyncio.Event()
 process_lease = ProcessLease(task_store.path.with_suffix('.lock'))
@@ -155,14 +179,34 @@ async def lifespan(_app):
         aidpe_result_task = asyncio.create_task(_aidpe_result_loop())
         worker_tasks = [asyncio.create_task(_detection_worker()) for _ in range(settings.max_concurrent_scans)]
         cleanup_task = asyncio.create_task(_cleanup_loop())
+        notification_task = asyncio.create_task(_notification_loop())
         try:
             yield
         finally:
-            for task in worker_tasks + [stats_task, aidpe_result_task, cleanup_task]:
+            for task in worker_tasks + [stats_task, aidpe_result_task, cleanup_task, notification_task]:
                 task.cancel()
-            await asyncio.gather(*worker_tasks, stats_task, aidpe_result_task, cleanup_task, return_exceptions=True)
+            await asyncio.gather(*worker_tasks, stats_task, aidpe_result_task, cleanup_task, notification_task, return_exceptions=True)
     finally:
         process_lease.release()
+
+
+async def _notification_loop():
+    delivery = NotificationDelivery(task_store)
+    while True:
+        if not delivery_enabled():
+            await asyncio.sleep(5)
+            continue
+        operation = asyncio.create_task(asyncio.to_thread(delivery.deliver_one))
+        try:
+            processed = await asyncio.shield(operation)
+        except asyncio.CancelledError:
+            # Keep the process lease until an in-flight SMTP attempt has settled.
+            await operation
+            raise
+        except Exception:
+            logger.error('Detection notification worker unavailable')
+            processed = False
+        await asyncio.sleep(0.1 if processed else 5)
 
 app = FastAPI(
     title="NKAMG-AIDefender 多模型恶意文件检测",
@@ -170,6 +214,8 @@ app = FastAPI(
     description="NKAMG-AIDefender 文件检测后端，接入 CoDefenderC3 模型服务",
     lifespan=lifespan,
 )
+
+app.include_router(platform_auth_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -258,7 +304,14 @@ async def transport_public_key() -> Response:
 
 
 @app.post('/dga/predict', tags=['域名检测'], summary='通过独立DGA服务检测URL主机名')
-async def dga_predict(payload: DGAPredictRequest) -> dict:
+async def dga_predict(payload: DGAPredictRequest, request: Request) -> dict:
+    identity = await _account_identity(request)
+    if 'detection.url' not in identity['user']['capabilities']:
+        raise HTTPException(403, '当前账号没有域名检测权限')
+    return await _dga_predict(payload)
+
+
+async def _dga_predict(payload: DGAPredictRequest) -> dict:
     """Proxy to the loopback-only DGA service; never fetch the submitted URL."""
     try:
         response = await asyncio.to_thread(
@@ -368,19 +421,53 @@ async def _fetch_endpoint_health(base) -> dict:
         return {"connected": False, "ready": False, "model_count": 0, "detail": "模型服务暂不可用"}
 
 
-@app.get("/stats")
+@app.get("/stats", dependencies=[Depends(require_capability("stats.platform"))])
 async def stats() -> dict:
     return stats_cache
 
 
 @app.get("/detection-stats")
-async def detection_stats() -> dict:
+async def detection_stats(
+    identity: Annotated[dict, Depends(require_capability("stats.platform"))],
+) -> dict:
+    if identity["user"]["role"] != "admin":
+        raise HTTPException(403, "仅管理员可以查看检测统计")
     return await asyncio.to_thread(task_store.detection_summary)
 
 
+@app.get('/public/detection-stats')
+async def public_detection_stats() -> dict:
+    summary = await asyncio.to_thread(task_store.detection_summary)
+    return {name: summary[name] for name in (
+        'received_total', 'completed_total', 'malicious_total', 'benign_total', 'failed_total',
+        'cancelled_total', 'unsupported_total', 'pending_total', 'unique_completed_samples', 'monthly'
+    ) if name in summary}
+
+
+@app.get("/public/stats")
+async def public_stats() -> dict:
+    snapshot = stats_cache
+    if snapshot.get("available") is not True:
+        return {"available": False}
+
+    samples = snapshot.get("samples") or {}
+    domains = snapshot.get("domains") or {}
+    return {
+        "available": True,
+        "updated_at": snapshot.get("updated_at"),
+        "samples": {
+            key: samples[key]
+            for key in ("malicious_total", "benign_total", "monthly", "category", "platform", "family", "filetype")
+            if key in samples
+        },
+        "domains": {key: domains[key] for key in ("total", "monthly", "source", "category") if key in domains},
+    }
+
+
 @app.get("/samples/{sha256}")
-async def sample_by_sha256(sha256: str) -> dict:
+async def sample_by_sha256(sha256: str, request: Request) -> dict:
     """Look up a PE result by its content hash for the web search bar."""
+    await _query_identity(request)
     if not re.fullmatch(r"[0-9a-fA-F]{64}", sha256 or ""):
         raise HTTPException(status_code=422, detail="请输入有效的 SHA256")
     query_id = await asyncio.to_thread(task_store.begin_hash_query, 'sha256', sha256.lower())
@@ -423,12 +510,14 @@ async def sample_by_sha256(sha256: str) -> dict:
 
 
 @app.get('/sample-search')
-async def search_sample_hash(value: str) -> dict:
+async def search_sample_hash(value: str, request: Request) -> dict:
+    await _query_identity(request)
     return await _search_sample_hash(value)
 
 
 @app.post('/sample-search')
-async def search_sample_hash_encrypted(body: HashSearchRequest) -> dict:
+async def search_sample_hash_encrypted(body: HashSearchRequest, request: Request) -> dict:
+    await _query_identity(request, write=True)
     return await _search_sample_hash(body.value)
 
 
@@ -572,7 +661,9 @@ async def _detection_worker() -> None:
         # new dispatch, including a large exclusive task on the other node.
         safe = allowed and not _endpoint_pool.recovering()
         row = await asyncio.to_thread(task_store.claim_next, settings.max_concurrent_scans,
-                                      settings.large_sample_bytes) if safe else None
+                                      settings.large_sample_bytes,
+                                      (settings.max_queued_scans + settings.max_concurrent_scans
+                                       if settings.batch_directory_enabled else None)) if safe else None
         if not row:
             try:
                 await asyncio.wait_for(task_wakeup.wait(), timeout=1)
@@ -581,7 +672,10 @@ async def _detection_worker() -> None:
             continue
         task_id = row['task_id']
         file_path = Path(row["file_path"])
-        work = asyncio.create_task(_process_detection_task(task_id, file_path, row))
+        if row['request_source'] == 'batch':
+            work = asyncio.create_task(_process_batch_item(row))
+        else:
+            work = asyncio.create_task(_process_detection_task(task_id, file_path, row))
         try:
             await asyncio.shield(work)
         except asyncio.CancelledError:
@@ -590,8 +684,29 @@ async def _detection_worker() -> None:
             raise
 
 
+async def _process_batch_item(row):
+    task_id = row['task_id']
+    try:
+        if await asyncio.to_thread(task_store.memory_failure, row['sha256'], settings.model_revision):
+            raise BatchInputFailure('MODEL_MEMORY_LIMIT')
+        result = await asyncio.to_thread(scan_batch_item, row, task_store.mark_batch_submitted)
+    except BatchDeferred as error:
+        await asyncio.to_thread(task_store.finish_batch_attempt, task_id, 'deferred',
+                                error_code=str(error), retry_seconds=30)
+    except BatchInputFailure as error:
+        await asyncio.to_thread(task_store.finish_batch_attempt, task_id, 'failed', error_code=str(error))
+    except BatchUnknown as error:
+        await asyncio.to_thread(task_store.finish_batch_attempt, task_id, 'needs_review', error_code=str(error))
+    except Exception:
+        logger.exception('批次条目执行异常 task_id=%s', task_id)
+        await asyncio.to_thread(task_store.finish_batch_attempt, task_id, 'needs_review',
+                                error_code='MODEL_STATUS_UNKNOWN')
+    else:
+        await asyncio.to_thread(task_store.finish_batch_attempt, task_id, 'completed', result=result)
+
+
 async def _enqueue_failed_model_result(task_id: str, row: dict, info: dict) -> None:
-    if row.get('request_source') != 'web' or not info.get('is_pe'):
+    if row.get('request_source') not in ('web', 'account') or not info.get('is_pe'):
         return
     current = await asyncio.to_thread(task_store.get, task_id)
     progress = json.loads(current.get('progress_json') or '{}') if current else {}
@@ -655,7 +770,7 @@ async def _process_detection_task(task_id: str, file_path: Path, row: dict) -> N
             except Exception:
                 logger.exception('检测失败结果未能写入持久台账 task_id=%s', task_id)
     finally:
-        if row.get('request_source') == 'web' and row.get('sha256') and file_path.is_file():
+        if row.get('request_source') in ('web', 'account') and row.get('sha256') and file_path.is_file():
             result = locals().get('result') or {}
             if result.get('record_found') and result.get('model_skipped'):
                 try:
@@ -736,8 +851,267 @@ class UploadPreflight(BaseModel):
 
 
 @app.post('/detect/preflight')
-async def upload_preflight(body: UploadPreflight, x_detection_id: str = Header(default='')) -> dict:
+async def upload_preflight(body: UploadPreflight, request: Request, x_detection_id: str = Header(default='')) -> dict:
+    identity = await _account_identity(request)
+    if 'detection.file' not in identity['user']['capabilities']:
+        raise HTTPException(403, '当前账号没有文件检测权限')
+    if 'query.sha256' not in identity['user']['capabilities']:
+        raise HTTPException(403, '当前账号没有样本查询权限')
+    if body.file_size > settings.max_upload_size:
+        raise HTTPException(413, detail='文件超过上传大小限制')
+    return await _upload_preflight(body, x_detection_id, identity['user']['id'])
+
+
+async def _account_identity(request: Request):
+    if not request.cookies.get(COOKIE_NAME):
+        raise HTTPException(401, '请登录账号')
+    check_origin(request)
+    try:
+        return await asyncio.to_thread(SessionService(platform_service()).require_csrf,
+                                       request.cookies.get(COOKIE_NAME), request.headers.get('x-csrf-token'))
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail='登录状态暂时无法读取') from None
+
+
+async def _api_key_identity(request: Request):
+    return await _authenticate_api_key(request, 'detection.file')
+
+
+async def _query_api_key_identity(request: Request):
+    return await _authenticate_api_key(request, 'query.sha256')
+
+
+async def _authenticate_api_key(request: Request, capability: str):
+    authorization = request.headers.get('authorization')
+    if not authorization:
+        raise HTTPException(401, '请提供有效的 API Key')
+    try:
+        return await asyncio.to_thread(ApiKeyService(platform_service().database).authenticate,
+                                       authorization, capability)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, 'API Key 校验服务暂不可用') from None
+
+
+async def _apt_session_identity(request: Request):
+    if not request.cookies.get(COOKIE_NAME):
+        raise HTTPException(401, '请登录账号')
+    if request.headers.get('sec-fetch-site', '').lower() == 'cross-site':
+        raise HTTPException(403, 'APT 样本下载请求来源未获授权')
+    check_origin(request)
+    try:
+        identity = await asyncio.to_thread(SessionService(platform_service()).identity,
+                                           request.cookies.get(COOKIE_NAME))
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, '登录状态暂时无法读取') from None
+    user = identity['user']
+    if user.get('role') not in ('advanced', 'admin') or 'download.sample' not in user['capabilities']:
+        raise HTTPException(403, 'APT 样本仅对高级用户开放')
+    return user
+
+
+async def _apt_api_identity(request: Request):
+    identity = await _authenticate_api_key(request, 'download.sample')
+    if identity.get('role') not in ('advanced', 'admin'):
+        raise HTTPException(403, 'APT 样本 API 仅对高级用户开放')
+    return identity
+
+
+async def _apt_rate_limit(user_id: int):
+    try:
+        policy = await asyncio.to_thread(
+            ApiKeyService(platform_service().database).policy_for, user_id, 'query.sha256')
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, '查询频率策略暂不可用') from None
+    try:
+        await asyncio.to_thread(task_store.limit_resource_poll, user_id, 'apt_samples', policy)
+    except QuotaExceeded as error:
+        raise HTTPException(429, str(error), headers={'Retry-After': str(error.retry_after)}) from None
+
+
+@app.get('/apt/samples')
+async def list_apt_samples(request: Request, limit: int = Query(default=50, ge=1, le=100),
+                          after: str | None = Query(default=None, max_length=64)):
+    user = await _apt_session_identity(request)
+    await _apt_rate_limit(user['id'])
+    payload = await asyncio.to_thread(apt_sample_store.list_samples, limit, after)
+    payload['download_usage'] = await asyncio.to_thread(apt_sample_store.usage, user['id'])
+    payload['web_download_format'] = 'encrypted_zip'
+    return payload
+
+
+@app.get('/api/v1/apt/samples')
+async def list_apt_samples_api(request: Request, limit: int = Query(default=50, ge=1, le=100),
+                               after: str | None = Query(default=None, max_length=64)):
+    identity = await _apt_api_identity(request)
+    await _apt_rate_limit(identity['user_id'])
+    response = await asyncio.to_thread(apt_sample_store.list_samples, limit, after)
+    response['download_usage'] = await asyncio.to_thread(apt_sample_store.usage, identity['user_id'])
+    return response
+
+
+@app.get('/apt/samples/{sha256}/download')
+async def download_apt_sample_web(sha256: str, request: Request):
+    user = await _apt_session_identity(request)
+    await _apt_rate_limit(user['id'])
+    path = await asyncio.to_thread(apt_sample_store.sample_path, sha256)
+    sample = await asyncio.to_thread(apt_sample_store.verify_sample, sha256, path)
+
+    def make_archive():
+        archive_file = tempfile.TemporaryFile()
+        try:
+            with pyzipper.AESZipFile(archive_file, 'w', compression=pyzipper.ZIP_DEFLATED,
+                                     encryption=pyzipper.WZ_AES) as archive:
+                archive.setpassword(b'infected')
+                with archive.open(f'{sha256.lower()}.exe', 'w') as destination:
+                    shutil.copyfileobj(sample, destination, 1024 * 1024)
+            size = archive_file.tell()
+            archive_file.seek(0)
+            return archive_file, size
+        except Exception:
+            archive_file.close()
+            raise
+        finally:
+            sample.close()
+
+    archive, size = await asyncio.to_thread(make_archive)
+    try:
+        await asyncio.to_thread(apt_sample_store.reserve_download, user['id'], size)
+    except Exception:
+        archive.close()
+        raise
+
+    async def archive_body():
+        try:
+            while chunk := await asyncio.to_thread(archive.read, 1024 * 1024):
+                yield chunk
+        finally:
+            archive.close()
+
+    return StreamingResponse(archive_body(), media_type='application/zip', headers={
+        'Content-Disposition': f'attachment; filename="{sha256.lower()}.zip"',
+        'Content-Length': str(size), 'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+    })
+
+
+@app.get('/api/v1/apt/samples/{sha256}/download')
+async def download_apt_sample_api(sha256: str, request: Request):
+    identity = await _apt_api_identity(request)
+    await _apt_rate_limit(identity['user_id'])
+    return await _apt_download_response(sha256, identity['user_id'], request)
+
+
+async def _apt_download_response(sha256: str, user_id: int, request: Request):
+    path = await asyncio.to_thread(apt_sample_store.sample_path, sha256)
+    file_size = path.stat().st_size
+    start, end, status = apt_sample_store.parse_range(request.headers.get('range'), file_size)
+    sample = await asyncio.to_thread(apt_sample_store.verify_sample, sha256, path)
+    try:
+        await asyncio.to_thread(apt_sample_store.reserve_download, user_id, end - start + 1)
+    except Exception:
+        sample.close()
+        raise
+    sample.seek(start)
+
+    async def body():
+        remaining = end - start + 1
+        try:
+            while remaining:
+                chunk = await asyncio.to_thread(sample.read, min(1024 * 1024, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+        finally:
+            sample.close()
+
+    headers = {
+        'Content-Disposition': f'attachment; filename="{sha256.lower()}.exe"',
+        'Content-Length': str(end - start + 1), 'Accept-Ranges': 'bytes',
+        'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+    }
+    if status == 206:
+        headers['Content-Range'] = f'bytes {start}-{end}/{file_size}'
+    return StreamingResponse(body(), status_code=status, media_type='application/octet-stream', headers=headers)
+
+
+async def _query_identity(request: Request, write=False):
+    authorization = request.headers.get('authorization')
+    if authorization:
+        identity = await _query_api_key_identity(request)
+        if 'query.sha256' not in identity['capabilities']:
+            raise HTTPException(403, '当前 API Key 没有样本查询权限')
+        policy = identity['policy']
+        if not policy['enabled']:
+            raise HTTPException(403, '当前 API Key 的样本查询功能已停用')
+        if identity.get('role') != 'admin':
+            try:
+                await asyncio.to_thread(task_store.limit_api_poll, identity['user_id'], policy)
+            except QuotaExceeded as error:
+                raise HTTPException(429, str(error), headers={'Retry-After': str(error.retry_after)}) from None
+        return identity
+    if not request.cookies.get(COOKIE_NAME):
+        raise HTTPException(401, '请登录账号')
+    check_origin(request)
+    try:
+        sessions = SessionService(platform_service())
+        if write:
+            identity = await asyncio.to_thread(sessions.require_csrf, request.cookies.get(COOKIE_NAME),
+                                               request.headers.get('x-csrf-token'))
+            if 'query.sha256' not in identity['user']['capabilities']:
+                raise HTTPException(403, '当前账号没有样本查询权限')
+        else:
+            identity = await asyncio.to_thread(sessions.require_capability,
+                                               request.cookies.get(COOKIE_NAME), 'query.sha256')
+        return identity['user']
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, '查询权限暂时不可用') from None
+
+
+app.include_router(create_batch_router(lambda: task_store, _account_identity))
+
+
+@app.post('/detect/account/api-usage')
+async def account_api_usage(request: Request, response: Response):
+    identity = await _account_identity(request)
+    user = identity['user']
+    try:
+        policy = await asyncio.to_thread(ApiKeyService(platform_service().database).account_policy, user['id'])
+        usage = await asyncio.to_thread(task_store.api_usage, user['id'], policy)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, 'API用量暂时无法读取，请稍后重试') from None
+    response.headers['Cache-Control'] = 'no-store'
+    usage['capability_allowed'] = 'detection.file' in user['capabilities']
+    return usage
+
+
+@app.post('/detect/account/preflight')
+async def account_upload_preflight(body: UploadPreflight, request: Request,
+                                   x_detection_id: str = Header(default='')) -> dict:
+    identity = await _account_identity(request)
+    if 'detection.file' not in identity['user']['capabilities']:
+        raise HTTPException(403, '当前账号没有文件检测权限')
+    if 'query.sha256' not in identity['user']['capabilities']:
+        raise HTTPException(403, '当前账号没有样本查询权限')
+    return await _upload_preflight(body, x_detection_id, identity['user']['id'])
+
+
+async def _upload_preflight(body: UploadPreflight, x_detection_id: str, owner_user_id=None) -> dict:
     """A miss is only a precheck, never a second query/detection counter."""
+    if owner_user_id is None:
+        raise HTTPException(status_code=401, detail='请登录后预查样本')
     if not re.fullmatch(r'[a-f0-9]{32}', x_detection_id):
         raise HTTPException(status_code=400, detail='检测请求标识无效')
     sha256 = body.sha256.lower()
@@ -745,6 +1119,9 @@ async def upload_preflight(body: UploadPreflight, x_detection_id: str = Header(d
         raise HTTPException(status_code=413, detail='文件超过网页上传大小限制')
     existing = await asyncio.to_thread(task_store.get, x_detection_id)
     if existing:
+        if (existing.get('request_source') != 'account'
+                or existing.get('owner_user_id') != owner_user_id):
+            raise HTTPException(status_code=404, detail='检测任务不存在或已过期')
         if existing.get('sha256') != sha256:
             raise HTTPException(status_code=409, detail='此请求标识已用于另一个文件')
         return {**task_store.public_status(existing), 'upload_required': False}
@@ -778,7 +1155,8 @@ async def upload_preflight(body: UploadPreflight, x_detection_id: str = Header(d
         'detection_time': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
     }
     try:
-        row = await asyncio.to_thread(task_store.record_preflight_hit, x_detection_id, result)
+        info = {'filename': body.filename, 'sha256': sha256, 'file_size': body.file_size}
+        row = await asyncio.to_thread(task_store.record_account_result, x_detection_id, owner_user_id, info, result)
     except (ValueError, ExpiredRequest) as error:
         raise HTTPException(status_code=409, detail='此请求标识已使用，请重新选择文件') from error
     return {**task_store.public_status(row), 'upload_required': False}
@@ -832,138 +1210,159 @@ def _replicated_result_matches(record: dict, payload: dict) -> bool:
 
 
 @app.post("/detect")
-async def detect(response: Response, file: UploadFile = File(...), x_detection_id: str = Header(default=''),
-                 x_expected_sha256: Annotated[str, Header()] = '') -> dict:
-    if x_detection_id and not re.fullmatch(r'[a-f0-9]{32}', x_detection_id):
-        raise HTTPException(status_code=400, detail='检测请求标识无效')
-    task_id = x_detection_id or uuid.uuid4().hex
-    if x_expected_sha256 and not re.fullmatch(r'[a-fA-F0-9]{64}', x_expected_sha256):
-        raise HTTPException(status_code=400, detail='SHA256格式无效')
-    expected_sha256 = x_expected_sha256.lower()
-    existing = await asyncio.to_thread(task_store.get, task_id)
+async def detect(identity: dict = Depends(_account_identity)) -> dict:
+    raise HTTPException(410, '旧接口已停用，请使用登录账号入口 /detect/account')
+
+
+@app.post('/detect/account')
+async def account_detect(request: Request, response: Response,
+                         x_detection_id: str = Header(default=''),
+                         x_expected_sha256: str = Header(default='')) -> dict:
+    identity = await _account_identity(request)
+    if not {'detection.file', 'query.sha256'}.issubset(identity['user']['capabilities']):
+        raise HTTPException(403, '当前账号没有文件检测或样本查询权限')
+    async with single_file_form(request) as form:
+        items = list(form.multi_items())
+        if len(items) != 1 or items[0][0] != 'file' or not isinstance(items[0][1], StarletteUploadFile):
+            raise HTTPException(422, '每次必须且只能上传一个 file 文件')
+        return await _account_detect_file(identity, response, items[0][1], x_detection_id, x_expected_sha256)
+
+
+async def _account_detect_file(identity, response, file, x_detection_id, x_expected_sha256):
+    if 'detection.file' not in identity['user']['capabilities']:
+        raise HTTPException(403, detail='当前账号没有文件检测权限')
+    if 'query.sha256' not in identity['user']['capabilities']:
+        raise HTTPException(403, detail='当前账号没有样本查询权限')
+    owner_user_id = identity['user']['id']
+    if not re.fullmatch(r'[a-f0-9]{32}', x_detection_id) or not re.fullmatch(r'[a-fA-F0-9]{64}', x_expected_sha256):
+        raise HTTPException(status_code=400, detail='检测请求标识或SHA256格式无效')
+    sha256 = x_expected_sha256.lower()
+    existing = await asyncio.to_thread(task_store.get, x_detection_id)
     if existing:
-        if expected_sha256 and existing.get('sha256') != expected_sha256:
+        if existing.get('request_source') != 'account' or existing.get('owner_user_id') != owner_user_id:
+            raise HTTPException(status_code=404, detail='检测任务不存在或已过期')
+        if existing.get('sha256') != sha256:
             raise HTTPException(status_code=409, detail='此请求标识已用于另一个文件')
-        return task_store.public_status(existing)
-    if expected_sha256 and await asyncio.to_thread(task_store.request_was_recorded, task_id):
-        raise HTTPException(status_code=409, detail='此请求已结束且报告已过期，请重新选择文件')
+        return _public_task_status(existing)
+    if await asyncio.to_thread(task_store.request_was_recorded, x_detection_id):
+        raise HTTPException(status_code=409, detail='此请求标识已使用，请重新选择文件')
+    file_path = None
+    keep_file = False
     try:
-        file_path, info = await save_upload(file)
-    except ValueError as error:
-        raise HTTPException(status_code=413, detail=str(error)) from error
-    except UploadStorageFull as error:
-        raise HTTPException(status_code=507, detail=str(error)) from error
-    except OSError as error:
-        windows_error = getattr(error, "winerror", None)
-        # CPython's file open may expose EINVAL while Windows retains ERROR_VIRUS_INFECTED.
-        if windows_error is None and hasattr(ctypes, "windll"):
-            windows_error = ctypes.windll.kernel32.GetLastError()
-        if windows_error in (225, 226):
-            logger.warning("上传样本被 Windows 安全防护拦截: %s", error)
-            raise HTTPException(
-                status_code=422,
-                detail="Windows 安全防护拦截了上传样本，后端无法读取，尚未提交 Docker 检测。请查看 Windows 安全中心的保护历史记录。",
-            ) from error
-        logger.exception("保存上传文件失败")
-        raise HTTPException(status_code=500, detail="保存上传文件失败，请联系管理员") from error
-    except Exception as error:
-        logger.exception("保存上传文件失败")
-        raise HTTPException(status_code=500, detail="保存上传文件失败，请联系管理员") from error
-
-    if expected_sha256 and info['sha256'] != expected_sha256:
-        await asyncio.to_thread(file_path.unlink, missing_ok=True)
-        raise HTTPException(status_code=409, detail='上传文件SHA256与本机预查不一致，未提交模型')
-    logger.info("开始检测上传文件: filename=%s sha256=%s", info["filename"], info["sha256"])
-    if not info["is_pe"]:
-        file_path.unlink(missing_ok=True)
-        reason = info["pe_info"].get("reason") or "不是有效PE样本"
-        logger.info("非PE文件: filename=%s reason=%s", info["filename"], reason)
-        result = _payload(
-            info,
-            detection_status="unsupported",
-            detection_mode="rejected",
-            verdict=None,
-            reason=reason,
-            model_skipped=True,
-            database_hit=False,
-        )
-        await asyncio.to_thread(task_store.record_direct_result, task_id, result)
-        return result
-
-    # A known sample must not wait behind inference or fail because its queue
-    # is full. Hashes are already calculated while saving the upload.
-    try:
-        known_result, _ = await _lookup_uploaded_sample(info)
-    except BaseException:
-        await asyncio.to_thread(file_path.unlink, missing_ok=True)
-        raise
-    if known_result is not None:
-        await asyncio.to_thread(file_path.unlink, missing_ok=True)
-        await asyncio.to_thread(task_store.record_direct_result, task_id, known_result)
-        logger.info('上传样本命中数据库，直接返回且不进入模型队列: task_id=%s', task_id)
-        return known_result
-
-    blocked = await _reject_memory_sample(task_id, info, file_path, 'web')
-    if blocked:
-        response.status_code = 202
-        return task_store.public_status(blocked)
-    try:
-        row = await asyncio.to_thread(task_store.create, task_id, info['filename'], file_path,
-                                      settings.max_queued_scans + settings.max_concurrent_scans,
-                                      sha256=info['sha256'], file_size=info['file_size'])
+        try:
+            saving = asyncio.create_task(save_upload(file))
+            try:
+                file_path, info = await asyncio.shield(saving)
+            except asyncio.CancelledError:
+                file_path, info = await saving
+                raise
+        except ValueError as error:
+            raise HTTPException(status_code=413, detail=str(error)) from error
+        except UploadStorageFull as error:
+            raise HTTPException(status_code=507, detail=str(error)) from error
+        if info['sha256'] != sha256:
+            raise HTTPException(status_code=409, detail='上传文件SHA256与本机预查不一致，未提交模型')
+        if not info['is_pe']:
+            result = _payload(info, detection_status='unsupported', detection_mode='rejected', verdict=None,
+                              reason=info['pe_info'].get('reason') or '不是有效PE样本',
+                              model_skipped=True, database_hit=False)
+        else:
+            result, _ = await _lookup_uploaded_sample(info)
+        if result is not None:
+            row = await asyncio.to_thread(task_store.record_account_result, x_detection_id, owner_user_id, info, result)
+        elif await asyncio.to_thread(task_store.memory_failure, sha256, settings.model_revision):
+            row = await asyncio.to_thread(task_store.record_account_result, x_detection_id, owner_user_id, info,
+                                          error=model_runtime.MEMORY_MESSAGE, error_code='MODEL_MEMORY_LIMIT')
+        else:
+            admission = asyncio.create_task(asyncio.to_thread(
+                task_store.create, x_detection_id, info['filename'], file_path,
+                settings.max_queued_scans + settings.max_concurrent_scans,
+                sha256=sha256, request_source='account', file_size=info['file_size'],
+                owner_user_id=owner_user_id))
+            try:
+                row = await asyncio.shield(admission)
+            except asyncio.CancelledError:
+                row = await admission
+                keep_file = row['file_path'] == str(file_path)
+                task_wakeup.set()
+                raise
+            keep_file = row['file_path'] == str(file_path)
+            if keep_file:
+                task_wakeup.set()
+        if row['status'] in ('queued', 'running'):
+            response.status_code = 202
+        return _public_task_status(row)
     except QueueFull:
-        file_path.unlink(missing_ok=True)
-        raise HTTPException(status_code=429, detail='检测服务繁忙，请稍后重试', headers={'Retry-After': '5'})
-    except Exception:
-        file_path.unlink(missing_ok=True)
-        raise
-    if row['file_path'] != str(file_path):
-        file_path.unlink(missing_ok=True)
-    task_wakeup.set()
-    response.status_code = 202
-    logger.info("检测任务已加入后台处理: task_id=%s filename=%s", task_id, info["filename"])
-    return {
-        "success": True,
-        "task_id": task_id,
-        "status": "queued",
-        "detection_status": "queued",
-        "filename": info["filename"],
-        "message": "已接收检测请求",
-    }
+        raise HTTPException(status_code=429, detail='检测服务繁忙，请稍后重试', headers={'Retry-After': '5'}) from None
+    except (ValueError, ExpiredRequest):
+        raise HTTPException(status_code=409, detail='此请求标识已使用，请重新选择文件') from None
+    finally:
+        if file_path is not None and not keep_file:
+            await asyncio.to_thread(file_path.unlink, missing_ok=True)
 
 
 @app.get("/detect/tasks/{task_id}")
-async def detection_task_status(task_id: str) -> dict:
-    if not re.fullmatch(r'[a-f0-9]{32}', task_id):
-        raise HTTPException(status_code=400, detail='检测请求标识无效')
-    await asyncio.to_thread(task_store.heartbeat, task_id)
-    row = await asyncio.to_thread(task_store.get, task_id)
-    if not row:
-        raise HTTPException(status_code=404, detail="检测任务不存在或已过期")
-    return _public_task_status(row)
+async def detection_task_status(task_id: str, identity: dict = Depends(_account_identity)) -> dict:
+    raise HTTPException(status_code=410, detail='旧接口已停用，请使用账号任务查询接口 /detect/account/tasks/query')
 
 
 @app.post('/detect/tasks/query')
-async def detection_task_status_secure(body: WebTaskQuery) -> dict:
-    await asyncio.to_thread(task_store.heartbeat, body.task_id)
-    row = await asyncio.to_thread(task_store.get, body.task_id)
+async def detection_task_status_secure(body: WebTaskQuery, identity: dict = Depends(_account_identity)) -> dict:
+    raise HTTPException(status_code=410, detail='旧接口已停用，请使用账号任务查询接口 /detect/account/tasks/query')
+
+
+@app.post('/detect/account/tasks/query')
+async def account_detection_task_status(body: WebTaskQuery, request: Request, response: Response) -> dict:
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        identity = await asyncio.to_thread(
+            SessionService(platform_service()).require_capability, request.cookies.get(COOKIE_NAME), 'detection.file')
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail='登录状态暂时无法读取') from None
+    if 'detection.file' not in identity['user']['capabilities']:
+        raise HTTPException(403, '当前账号没有文件检测权限')
+    row = await asyncio.to_thread(task_store.get_for_owner, body.task_id, identity['user']['id'])
     if not row:
-        raise HTTPException(status_code=404, detail="检测任务不存在或已过期")
+        raise HTTPException(status_code=404, detail='检测任务不存在或已过期')
     return _public_task_status(row)
 
 
+@app.post('/detect/account/tasks/list')
+async def account_detection_task_list(body: AccountTaskListQuery, request: Request, response: Response) -> dict:
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        identity = await asyncio.to_thread(
+            SessionService(platform_service()).require_capability, request.cookies.get(COOKIE_NAME), 'detection.file')
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail='登录状态暂时无法读取') from None
+    if 'detection.file' not in identity['user']['capabilities']:
+        raise HTTPException(403, '当前账号没有文件检测权限')
+    if body.date_from and body.date_to and body.date_from > body.date_to:
+        raise HTTPException(422, '开始日期应早于或等于结束日期')
+    if body.date_to == date.max:
+        raise HTTPException(422, '结束日期超出支持范围')
+    # The queue stores local wall-clock timestamps. Convert Beijing date bounds
+    # into that clock before filtering, including the entire selected end date.
+    start_at = (datetime.combine(body.date_from, time.min, ZoneInfo('Asia/Shanghai'))
+                .astimezone().replace(tzinfo=None).isoformat()) if body.date_from else None
+    end_at = (datetime.combine(body.date_to + timedelta(days=1), time.min, ZoneInfo('Asia/Shanghai'))
+              .astimezone().replace(tzinfo=None).isoformat()) if body.date_to else None
+    return await asyncio.to_thread(task_store.list_for_owner, identity['user']['id'], body.limit,
+                                   body.before_id, body.q.strip(), body.status, start_at, end_at)
+
+
 @app.post('/detect/tasks/leave', status_code=202)
-async def detection_task_leave_secure(body: WebTaskQuery) -> dict:
-    await asyncio.to_thread(task_store.leave, body.task_id)
-    return {'accepted': True}
+async def detection_task_leave_secure(body: WebTaskQuery, identity: dict = Depends(_account_identity)) -> dict:
+    raise HTTPException(status_code=410, detail='旧接口已停用，请使用账号任务接口')
 
 
 @app.post('/detect/tasks/{task_id}/leave', status_code=202)
-async def detection_task_leave(task_id: str) -> dict:
-    if not re.fullmatch(r'[a-f0-9]{32}', task_id):
-        raise HTTPException(status_code=400, detail='检测请求标识无效')
-    await asyncio.to_thread(task_store.leave, task_id)
-    return {'accepted': True}
+async def detection_task_leave(task_id: str, identity: dict = Depends(_account_identity)) -> dict:
+    raise HTTPException(status_code=410, detail='旧接口已停用，请使用账号任务接口')
 
 
 _api_uploads_inflight = 0
@@ -973,17 +1372,6 @@ API_ML_LABELS = ('Generic.ML.Low', 'Generic.ML.Medium', 'Generic.ML.High', 'Beni
 def _api_error(request_id, status_code, detail, **extra):
     return JSONResponse({'result': 'Failed', 'detail': detail, **extra}, status_code=status_code,
                         headers={'X-Detection-ID': request_id})
-
-
-async def _reject_memory_sample(task_id, info, file_path, source):
-    blocked = await asyncio.to_thread(task_store.memory_failure, info['sha256'], settings.model_revision)
-    if not blocked:
-        return None
-    try:
-        return await asyncio.to_thread(task_store.record_rejection, task_id, info, source,
-                                       model_runtime.MEMORY_MESSAGE, 'MODEL_MEMORY_LIMIT')
-    finally:
-        await asyncio.to_thread(file_path.unlink, missing_ok=True)
 
 
 def _public_task_status(row):
@@ -1001,10 +1389,11 @@ def _public_task_status(row):
     return payload
 
 
-async def _api_final_result(row, response, wait_seconds, *, include_details=False):
+async def _api_final_result(row, response, wait_seconds, *, include_details=False, api_version='v1'):
     task_id = row['task_id']
-    result_url = f'/api/v1/detect/tasks/{task_id}'
-    if include_details:
+    result_url = (f'/api/v1/detect/tasks/{task_id}' if api_version == 'v1'
+                  else '/api/v2/detect/tasks/query')
+    if include_details and api_version == 'v1':
         result_url += '?include_details=true'
     response.headers['X-Detection-ID'] = task_id
     response.headers['Location'] = result_url
@@ -1045,115 +1434,162 @@ async def _api_final_result(row, response, wait_seconds, *, include_details=Fals
 @app.post('/api/v1/detect', tags=['单文件联合判定'],
           summary='上传一个样本，返回一个模型联合判定',
           description='默认等待最终判定；超过 wait_seconds 返回 202，可按 Location 查询同一任务。'
-                      '此接口不设 Web 文件大小上限，网页上传限制保持原样。仅接受有效 PE；不使用 Web 样本库捷径。'
+                      '单文件大小遵守服务端 upload-policy。仅接受有效 PE；不使用 Web 样本库捷径。'
                       '成功结果为 Generic.ML.Low/Medium/High 或 Benign；检测失败为 Failed。'
                       'X-Detection-ID 为可选的 32 位小写十六进制幂等标识，同一标识对应同一个请求。',
           openapi_extra={'requestBody': {'required': True, 'content': {'multipart/form-data': {
               'schema': {'type': 'object', 'required': ['file'], 'properties': {
                   'file': {'type': 'string', 'format': 'binary'}}, 'additionalProperties': False}}}}})
 async def api_detect(request: Request, response: Response,
-                     x_detection_id: str = Header(default=''),
+                     identity: dict = Depends(_api_key_identity),
+                     x_detection_id: str = Header(default='', pattern=r'^(?:[a-f0-9]{32})?$'),
+                     x_expected_sha256: str = Header(default='', pattern=r'^(?:[a-fA-F0-9]{64})?$'),
                      wait_seconds: int = Query(default=600, ge=0, le=3600),
-                     include_details: Annotated[bool, Query(description='显式返回本次检测的逐模型与联合结果；默认协议保持不变')] = False):
-    global _api_uploads_inflight
-    if x_detection_id and not re.fullmatch(r'[a-f0-9]{32}', x_detection_id):
-        return _api_error('', 400, '检测请求标识无效')
+                     include_details: bool = Query(default=False)):
     task_id = x_detection_id or uuid.uuid4().hex
-    existing = await asyncio.to_thread(task_store.get, task_id)
-    if existing:
-        if existing.get('request_source') != 'api':
-            return _api_error(task_id, 409, '请求标识已用于网页任务，请使用新的标识')
-        return await _api_final_result(existing, response, wait_seconds, include_details=include_details)
-    if _api_uploads_inflight >= 2:
-        logger.warning('API 上传名额已满 task_id=%s inflight=%s', task_id, _api_uploads_inflight)
-        response = _api_error(task_id, 429, '上传服务繁忙，请稍后重试')
-        response.headers['Retry-After'] = '60'
-        return response
-    _api_uploads_inflight += 1
-    upload_started = monotonic_time.monotonic()
-    upload_outcome = 'receiving'
-    logger.info('API 上传开始 task_id=%s inflight=%s', task_id, _api_uploads_inflight)
-    file_path = None
     try:
-        # Parse ourselves so multiple file parts (even with different names) are rejected.
-        async with single_file_form(request) as form:
-            items = list(form.multi_items())
-            if len(items) != 1 or items[0][0] != 'file' or not isinstance(items[0][1], StarletteUploadFile):
-                return _api_error(task_id, 422, '每次必须且只能上传一个 file 文件')
-            file_path, info = await save_upload(items[0][1], unlimited=True)
-            upload_outcome = 'stored'
-    except UploadStorageFull as error:
-        return _api_error(task_id, 507, str(error))
+        return await _submit_api_file(request, response, identity, task_id, x_expected_sha256,
+                                      wait_seconds, include_details, api_version='v1')
     except StarletteHTTPException as error:
-        return _api_error(task_id, error.status_code, str(error.detail))
-    except asyncio.CancelledError:
-        upload_outcome = 'cancelled'
-        raise
-    except Exception:
-        phase = request.scope.get('state', {}).get('upload_receive', {}).get('phase')
-        if phase in ('idle_timeout', 'total_timeout', 'disconnected', 'body_limit'):
-            upload_outcome = phase
-            # The outer guard sends the final 408/413, or suppresses writes to a
-            # disconnected client. Do not turn expected cleanup into a traceback.
-            return _api_error(task_id, 408 if 'timeout' in phase else 400, '上传未完成，未进入模型队列')
-        upload_outcome = 'error'
-        logger.exception('API 样本上传失败 task_id=%s', task_id)
-        return _api_error(task_id, 500, '样本上传失败')
-    finally:
-        _api_uploads_inflight -= 1
-        progress = request.scope.get('state', {}).get('upload_receive', {})
-        logger.info('API 上传释放名额 task_id=%s outcome=%s phase=%s received_bytes=%s inflight=%s elapsed_seconds=%.3f',
-                    task_id, upload_outcome, progress.get('phase', 'unknown'), progress.get('received_bytes', 0),
-                    _api_uploads_inflight, monotonic_time.monotonic()-upload_started)
-    if not info['is_pe']:
-        await asyncio.to_thread(file_path.unlink, missing_ok=True)
-        result = _payload(info, detection_mode='rejected', verdict=None)
-        await asyncio.to_thread(task_store.record_direct_result, task_id, result)
-        return _api_error(task_id, 422, info['pe_info'].get('reason') or '不是有效 PE 样本，未调用模型')
-    blocked = await _reject_memory_sample(task_id, info, file_path, 'api')
-    if blocked:
-        return await _api_final_result(blocked, response, 0, include_details=include_details)
-    try:
-        row = await asyncio.to_thread(task_store.create, task_id, info['filename'], file_path,
-                                     settings.max_queued_scans + settings.max_concurrent_scans,
-                                     sha256=info['sha256'], request_source='api', file_size=info['file_size'])
-    except QueueFull:
-        await asyncio.to_thread(file_path.unlink, missing_ok=True)
-        return _api_error(task_id, 429, '模型队列已满，请稍后重试')
-    except ExpiredRequest:
-        await asyncio.to_thread(file_path.unlink, missing_ok=True)
-        return _api_error(task_id, 410, '该请求标识的结果已过期，请使用新的标识')
-    except BaseException:
-        await asyncio.to_thread(file_path.unlink, missing_ok=True)
-        raise
-    if row['file_path'] != str(file_path):
-        await asyncio.to_thread(file_path.unlink, missing_ok=True)
-    if row.get('request_source') != 'api':
-        return _api_error(task_id, 409, '请求标识已用于网页任务，请使用新的标识')
-    task_wakeup.set()
-    return await _api_final_result(row, response, wait_seconds, include_details=include_details)
+        result = _api_error(task_id, error.status_code, str(error.detail))
+        result.headers.update(error.headers or {})
+        return result
 
 
 @app.get('/api/v1/detect/tasks/{task_id}', tags=['单文件联合判定'], summary='查询最终联合判定，不重复检测或计数')
 async def api_detection_result(task_id: str, response: Response,
+                               identity: dict = Depends(_api_key_identity),
                                wait_seconds: int = Query(default=600, ge=0, le=3600),
                                include_details: Annotated[bool, Query()] = False):
-    if not re.fullmatch(r'[a-f0-9]{32}', task_id):
-        return _api_error('', 400, '检测请求标识无效')
-    row = await asyncio.to_thread(task_store.get, task_id)
-    if not row or row.get('request_source') != 'api':
-        return _api_error(task_id, 404, 'API 检测任务不存在或结果已过期')
-    return await _api_final_result(row, response, wait_seconds, include_details=include_details)
+    body = ApiTaskQuery(task_id=task_id, wait_seconds=min(wait_seconds, 3600), include_details=include_details)
+    return await _query_api_result(body, response, identity, api_version='v1')
 
 
 @app.post('/api/v1/detect/tasks/query', tags=['单文件联合判定'],
           summary='通过加密请求正文查询任务，任务标识不放入URL')
-async def api_detection_result_secure(body: ApiTaskQuery, response: Response):
+async def api_detection_result_secure(body: ApiTaskQuery, response: Response,
+                                      identity: dict = Depends(_api_key_identity)):
+    return await _query_api_result(body, response, identity, api_version='v1')
+
+
+async def _api_batch_identity(request: Request):
+    identity = await _authenticate_api_key(request, 'detection.batch')
+    return {'user': {'id': identity['user_id'], 'role': identity['role'],
+                     'capabilities': identity['capabilities'], 'api_policy': identity['policy']}}
+
+
+app.include_router(create_batch_router(lambda: task_store, _api_batch_identity,
+                                      prefix='/api/v2/detect/batches', source='api'))
+
+
+@app.post('/api/v2/detect', tags=['Key检测'], summary='使用账号Key提交一个样本')
+async def key_api_detect(request: Request, response: Response,
+                         identity: dict = Depends(_api_key_identity),
+                         x_detection_id: str = Header(pattern=r'^[a-f0-9]{32}$'),
+                         x_expected_sha256: str = Header(pattern=r'^[a-fA-F0-9]{64}$'),
+                         wait_seconds: int = Query(default=0, ge=0, le=600),
+                         include_details: bool = Query(default=False)):
+    return await _submit_api_file(request, response, identity, x_detection_id, x_expected_sha256,
+                                  wait_seconds, include_details)
+
+
+async def _submit_api_file(request, response, identity, x_detection_id, x_expected_sha256,
+                           wait_seconds, include_details, *, api_version='v2'):
+    global _api_uploads_inflight
+    owner = identity['user_id']
+    sha256 = x_expected_sha256.lower()
+    existing = await asyncio.to_thread(task_store.get, x_detection_id)
+    if existing:
+        if (existing['request_source'] != 'api' or existing['owner_user_id'] != owner
+                or (sha256 and existing['sha256'] != sha256)):
+            raise HTTPException(409, '请求编号已用于其他任务或文件')
+        return await _api_final_result(existing, response, wait_seconds,
+                                       include_details=include_details, api_version=api_version)
+    if await asyncio.to_thread(task_store.request_was_recorded, x_detection_id):
+        raise HTTPException(410, '请求编号已过期，请使用新的编号')
+    file_path = None
+    keep_file = False
+    try:
+        if _api_uploads_inflight >= 2:
+            raise HTTPException(429, '上传服务繁忙，请稍后重试', headers={'Retry-After': '30'})
+        _api_uploads_inflight += 1
+        try:
+            async with single_file_form(request) as form:
+                items = list(form.multi_items())
+                if len(items) != 1 or items[0][0] != 'file' or not isinstance(items[0][1], StarletteUploadFile):
+                    raise HTTPException(422, '每次必须且只能上传一个 file 文件')
+                try:
+                    saving = asyncio.create_task(save_upload(items[0][1]))
+                    try:
+                        file_path, info = await asyncio.shield(saving)
+                    except asyncio.CancelledError:
+                        file_path, info = await saving
+                        raise
+                except ValueError as error:
+                    raise HTTPException(413, str(error)) from None
+                except UploadStorageFull as error:
+                    raise HTTPException(507, str(error)) from None
+        finally:
+            _api_uploads_inflight -= 1
+        if sha256 and info['sha256'] != sha256:
+            raise HTTPException(422, '上传文件 SHA256 与预期不一致')
+        sha256 = info['sha256']
+        if not info['is_pe']:
+            raise HTTPException(422, '不是有效 PE 样本')
+        if await asyncio.to_thread(task_store.memory_failure, sha256, settings.model_revision):
+            row = await asyncio.to_thread(
+                task_store.record_rejection, x_detection_id, info, 'api',
+                model_runtime.MEMORY_MESSAGE, 'MODEL_MEMORY_LIMIT', owner)
+            if (row.get('request_source') != 'api' or row.get('owner_user_id') != owner
+                    or row.get('sha256') != sha256):
+                raise HTTPException(409, '请求编号已用于其他任务或文件')
+            return await _api_final_result(row, response, 0, include_details=include_details, api_version=api_version)
+        admission = asyncio.create_task(asyncio.to_thread(
+            task_store.create, x_detection_id, info['filename'], file_path,
+            settings.max_queued_scans + settings.max_concurrent_scans,
+            sha256=sha256, request_source='api', file_size=info['file_size'],
+            owner_user_id=owner, api_policy=identity['policy']))
+        try:
+            row = await asyncio.shield(admission)
+        except asyncio.CancelledError:
+            row = await admission
+            keep_file = row['file_path'] == str(file_path)
+            task_wakeup.set()
+            raise
+        keep_file = row['file_path'] == str(file_path)
+        task_wakeup.set()
+        return await _api_final_result(row, response, wait_seconds,
+                                       include_details=include_details, api_version=api_version)
+    except QuotaExceeded as error:
+        raise HTTPException(429, str(error), headers={'Retry-After': str(error.retry_after)}) from None
+    except QueueFull:
+        raise HTTPException(429, '模型队列已满，请稍后重试', headers={'Retry-After': '30'}) from None
+    except ExpiredRequest:
+        raise HTTPException(410, '请求编号已过期，请使用新的编号') from None
+    except ValueError:
+        raise HTTPException(409, '请求编号已用于其他任务或文件') from None
+    finally:
+        if file_path is not None and not keep_file:
+            await asyncio.to_thread(file_path.unlink, missing_ok=True)
+
+
+@app.post('/api/v2/detect/tasks/query', tags=['Key检测'], summary='查询本人Key任务，不扣样本额度')
+async def key_api_result(body: ApiTaskQuery, response: Response,
+                         identity: dict = Depends(_api_key_identity)):
+    return await _query_api_result(body, response, identity)
+
+
+async def _query_api_result(body, response, identity, *, api_version='v2'):
+    try:
+        if identity.get('role') != 'admin':
+            await asyncio.to_thread(task_store.limit_api_poll, identity['user_id'])
+    except QuotaExceeded as error:
+        raise HTTPException(429, str(error), headers={'Retry-After': str(error.retry_after)}) from None
     row = await asyncio.to_thread(task_store.get, body.task_id)
-    if not row or row.get('request_source') != 'api':
-        return _api_error(body.task_id, 404, 'API 检测任务不存在或结果已过期')
+    if not row or row['request_source'] != 'api' or row['owner_user_id'] != identity['user_id']:
+        raise HTTPException(404, 'API 检测任务不存在或结果已过期')
     return await _api_final_result(row, response, body.wait_seconds,
-                                   include_details=body.include_details)
+                                   include_details=body.include_details, api_version=api_version)
 
 
 if __name__ == "__main__":

@@ -37,9 +37,14 @@ class ExternalAPITests(unittest.IsolatedAsyncioTestCase):
                         patch.object(main.settings, 'upload_dir', self.uploads)]
         for item in self.patches:
             item.start()
+        main.app.dependency_overrides[main._api_key_identity] = lambda: {
+            'user_id': 1, 'role': 'user', 'policy': {
+                'enabled': True, 'minute_limit': None, 'daily_limit': None, 'lifetime_limit': None},
+            'capabilities': ['detection.file']}
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://test')
 
     async def asyncTearDown(self):
+        main.app.dependency_overrides.pop(main._api_key_identity, None)
         await self.client.aclose()
         for item in reversed(self.patches):
             item.stop()
@@ -101,13 +106,13 @@ class ExternalAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {'result': 'Generic.ML.High'})
 
-    async def test_browser_upload_cap_does_not_limit_external_api_upload(self):
+    async def test_browser_and_external_api_uploads_share_file_limit(self):
         with patch.object(main.settings, 'max_upload_size', 1):
             browser = await self.client.post('/detect', files={'file': ('sample.exe', bytes(make_pe()))})
-            self.assertEqual(browser.status_code, 413)
+            self.assertEqual(browser.status_code, 401)
             api = await self.client.post('/api/v1/detect?wait_seconds=0',
                                          files={'file': ('sample.exe', bytes(make_pe()))})
-            self.assertEqual(api.status_code, 202)
+            self.assertEqual(api.status_code, 413)
 
     def test_api_result_query_default_wait_is_600_seconds(self):
         schema = main.app.openapi()
@@ -130,10 +135,13 @@ class ExternalAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()['result'], 'Failed')
         self.assertEqual(self.store.detection_summary()['failed_total'], 1)
 
-    async def test_no_api_size_limit_even_if_browser_limit_is_small(self):
+    async def test_external_api_obeys_configured_upload_limit(self):
         with patch.object(main.settings, 'max_upload_size', 4):
-            response = await self.submit_and_process()
-        self.assertEqual(response.status_code, 200)
+            response = await self.client.post('/api/v1/detect?wait_seconds=0',
+                                              files={'file': ('sample.exe', bytes(make_pe()))})
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(self.store.detection_summary()['received_total'], 0)
+        self.assertEqual(list(self.uploads.iterdir()), [])
 
     async def test_rejects_multiple_file_parts_and_invalid_form_without_counting(self):
         for files in ([('file', ('a', b'a')), ('file', ('b', b'b'))],
@@ -149,7 +157,7 @@ class ExternalAPITests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post('/api/v1/detect', files={'file': ('text.exe', b'not a PE')})
         self.assertEqual(response.status_code, 422)
         self.assertEqual(response.json()['result'], 'Failed')
-        self.assertEqual(self.store.detection_summary()['received_total'], 1)
+        self.assertEqual(self.store.detection_summary()['received_total'], 0)
         self.assertEqual(list(self.uploads.iterdir()), [])
 
     async def test_retry_and_poll_do_not_rerun_or_increment(self):
@@ -207,16 +215,16 @@ class ExternalAPITests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post('/api/v1/detect?wait_seconds=0', headers={'X-Detection-ID': task_id},
                                           files={'file': ('sample', bytes(make_pe()))})
         self.assertEqual(response.status_code, 410)
-        self.assertEqual(list(self.uploads.iterdir()), [])
+        self.assertEqual(list(self.uploads.glob('*')), [])
         self.assertEqual(self.store.detection_summary()['received_total'], 1)
 
 
 class APIUploadTransportTests(unittest.TestCase):
-    def test_api_body_has_no_byte_cap_while_browser_retains_its_cap(self):
+    def test_api_and_browser_bodies_share_a_transport_size_cap(self):
         check = test_http_guard.HTTPGuardTests()
         guard = PublicAPIGuard(check.consume, 10)
-        response = check.request(guard, [b'a' * 30], [(b'content-length', b'2147483648')], path='/api/v1/detect')
-        self.assertEqual(response[0]['status'], 200)
+        response = check.request(guard, [b'a' * 30], [(b'content-length', b'11')], path='/api/v1/detect')
+        self.assertEqual(response[0]['status'], 413)
         response = check.request(guard, [b'a' * 30], path='/detect')
         self.assertEqual(response[0]['status'], 413)
 

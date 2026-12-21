@@ -41,18 +41,18 @@ class HashSearchTests(unittest.TestCase):
                     record = {'sha256': SHA, 'source': 'malicious_pe', 'detection_status': 'completed',
                               'codefender_result': {'result': 'Benign'}} if value == SHA else None
                     with patch.object(main.sample_repository, 'find_by_hash', return_value=record) as lookup:
-                        result = asyncio.run(main.search_sample_hash(value))
+                        result = asyncio.run(main._search_sample_hash(value))
                     self.assertEqual(result['verdict'], label)
                     self.assertEqual(result['database_hit'], value == SHA)
                     self.assertTrue(result['model_skipped'])
                 with patch.object(main.sample_repository, 'find_by_hash', return_value=None):
-                    self.assertEqual(asyncio.run(main.search_sample_hash(SHA))['verdict'], 'Unknown')
+                    self.assertEqual(asyncio.run(main._search_sample_hash(SHA))['verdict'], 'Unknown')
                 with patch.object(main.sample_repository, 'find_by_hash', side_effect=RuntimeError('offline')):
                     with self.assertRaises(main.HTTPException) as caught:
-                        asyncio.run(main.search_sample_hash(SHA))
+                        asyncio.run(main._search_sample_hash(SHA))
                     self.assertEqual(caught.exception.status_code, 503)
                 with self.assertRaises(main.HTTPException) as caught:
-                    asyncio.run(main.search_sample_hash('invalid'))
+                    asyncio.run(main._search_sample_hash('invalid'))
                 self.assertEqual(caught.exception.status_code, 422)
                 scan.assert_not_called()
             stats = store.detection_summary()
@@ -91,8 +91,8 @@ class HashSearchTests(unittest.TestCase):
             ]
             with patch.object(main, 'task_store', store), \
                  patch.object(main.sample_repository, 'find_by_hash', side_effect=records):
-                safe = asyncio.run(main.search_sample_hash('b' * 64))
-                malicious = asyncio.run(main.search_sample_hash('c' * 64))
+                safe = asyncio.run(main._search_sample_hash('b' * 64))
+                malicious = asyncio.run(main._search_sample_hash('c' * 64))
             self.assertTrue(safe['record_found'])
             self.assertFalse(safe['database_hit'])
             self.assertEqual(safe['verdict'], 'Benign')

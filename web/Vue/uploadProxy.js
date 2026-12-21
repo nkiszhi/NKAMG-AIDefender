@@ -1,6 +1,6 @@
 // Upload transport cleanup only. Never cancel accepted model tasks here.
 function isUpload(req) {
-  return req?.method === 'POST' && /^\/(?:api-backend\/)?(?:api\/v1\/detect|detect)(?:\?|$)/.test(req.url || '')
+  return req?.method === 'POST' && /^\/(?:api-backend\/)?(?:api\/v[12]\/detect(?:\/batches\/[a-f0-9]{32}\/items\/[a-f0-9]{32}\/upload)?|detect(?:\/account(?:\/batches\/[a-f0-9]{32}\/items\/[a-f0-9]{32}\/upload)?)?)(?:\?|$)/.test(req.url || '')
 }
 
 export function configureUploadProxy(proxy, { logger = console } = {}) {

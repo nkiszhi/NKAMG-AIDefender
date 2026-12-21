@@ -166,6 +166,4 @@ class SampleRepository:
             "source": value('source'),
             "model_version": value('model_version'),
             "uploaded_at": value('uploaded_at'),
-            "source_db": record.get("_source_db"),
-            "source_table": record.get("_source_table"),
         }

@@ -24,6 +24,12 @@ class UploadDisconnected(MultiPartException):
     pass
 
 
+def is_browser_upload(scope):
+    path = scope.get('path', '').rstrip('/')
+    return scope['method'] == 'POST' and (path in ('/detect', '/detect/account') or bool(re.fullmatch(
+        r'/(?:detect/account|api/v2/detect)/batches/[a-f0-9]{32}/items/[a-f0-9]{32}/upload', path)))
+
+
 class BrowserUploadLimit:
     """Keep the existing two browser upload slots without BaseHTTPMiddleware."""
     def __init__(self, app):
@@ -31,7 +37,7 @@ class BrowserUploadLimit:
         self.inflight = 0
 
     async def __call__(self, scope, receive, send):
-        if scope['type'] != 'http' or scope['method'] != 'POST' or scope.get('path') != '/detect':
+        if scope['type'] != 'http' or not is_browser_upload(scope):
             return await self.app(scope, receive, send)
         if self.inflight >= 2:
             return await JSONResponse({'detail': '检测服务繁忙，请稍后重试'}, status_code=429,
@@ -82,9 +88,9 @@ class PublicAPIGuard:
         if scope['type'] != 'http':
             return await self.app(scope, receive, send)
         path = scope.get('path', '').rstrip('/')
-        api_upload = scope['method'] == 'POST' and path == '/api/v1/detect'
-        upload = scope['method'] == 'POST' and (path == '/detect' or api_upload)
-        lookup = path.startswith('/samples/') or path in ('/sample-search', '/detect/preflight')
+        api_upload = scope['method'] == 'POST' and path in ('/api/v1/detect', '/api/v2/detect')
+        upload = is_browser_upload(scope) or api_upload
+        lookup = path.startswith('/samples/') or path in ('/sample-search', '/detect/preflight', '/detect/account/preflight')
         group = 'upload' if upload else 'lookup' if lookup else 'read'
         peer = (scope.get('client') or ('unknown', 0))[0]
         now = time.monotonic()
@@ -98,9 +104,11 @@ class PublicAPIGuard:
         key = ('browser', peer, client_id) if client_id else ('anonymous', peer)
         if not self.allow(key, group, self.CLIENT_LIMITS[group], now):
             return await self.reject(scope, receive, send, 429, '请求过于频繁，请稍后重试')
-        # The dedicated single-file API has no application-level byte ceiling.
-        # Browser uploads retain their existing limit and both share rate limits.
-        cap = None if api_upload else self.max_body_bytes if upload else 65536
+        # Leave multipart framing and encryption overhead around the per-file cap.
+        # save_upload enforces the configured limit on the actual file contents.
+        cap = self.max_body_bytes if upload else 65536
+        if scope['method'] == 'POST' and path in ('/detect/account/batches/create', '/api/v2/detect/batches/create'):
+            cap = 1024 * 1024
         try:
             length = int(headers.get(b'content-length', b'0'))
             if length < 0:
