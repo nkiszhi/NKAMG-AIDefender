@@ -443,10 +443,6 @@
             <div class="panel-feature-mark url-feature-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M19.5 28.5l-3 3a7 7 0 0 1-9.9-9.9l8-8a7 7 0 0 1 9.9 0"/><path d="M28.5 19.5l3-3a7 7 0 0 1 9.9 9.9l-8 8a7 7 0 0 1-9.9 0"/><path d="M17 31l14-14"/></svg></div>
             <h2>URL DGA 检测</h2>
             <p>分析 URL 主机名的 DGA 特征，不会访问网站或跟随跳转。</p>
-            <form class="hash-search" @submit.prevent="detectPortalUrl(guestUrlQuery)">
-              <input v-model.trim="guestUrlQuery" type="text" maxlength="2048" spellcheck="false" placeholder="输入域名或 URL" aria-label="域名或 URL" />
-              <button type="submit" :disabled="!guestUrlQuery || portalUrlDetection?.loading">检测</button>
-            </form>
           </div>
         </section>
         <section v-show="activeToolTab === 'search'" class="tool-panel search-panel">
@@ -687,7 +683,14 @@
           </el-table-column>
         </el-table>
         </template>
-        <div v-if="uploadResult.is_pe && !isModelReport && !uploadResult.hash_search" class="database-hit">暂无模型结果</div>
+        <div v-if="uploadResult.is_pe && !isModelReport && !storedReport && !uploadResult.hash_search && !uploadResult.database_hit && !reportBatchId && ensembleResult?.source !== 'signature'" class="model-wait" :class="{ 'is-failed': detectionFailure }" role="status" aria-live="polite">
+          <span v-if="!detectionFailure && uploadResult.partial" class="model-wait-spinner" aria-hidden="true"></span>
+          <div>
+            <strong>{{ detectionFailure ? '检测未完成' : uploadResult.partial ? '正在准备模型检测结果' : '暂无模型结果' }}</strong>
+            <p v-if="detectionFailure">{{ detectionFailure.detail }}</p>
+            <p v-else-if="uploadResult.partial">{{ detectionMessage }}，模型结果返回后将逐步显示。</p>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -845,7 +848,6 @@ const portalSearchLoading = ref(false)
 const portalSearchActive = ref(false)
 let portalSearchGeneration = 0
 const portalUrlDetection = ref(null)
-const guestUrlQuery = ref('')
 let portalUrlController
 const urlDgaModelCount = 10
 const urlVerdictLabels = ['未检出 DGA 特征', '检出 DGA 特征', '疑似 DGA']

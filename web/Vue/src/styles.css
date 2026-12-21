@@ -1196,3 +1196,11 @@ button, input { font: inherit; }
   .portal-key-card-heading, .portal-key-card-body { padding-inline: 14px; }
   .apt-sample-row { grid-template-columns: minmax(0, 1fr) 46px; gap: 6px; }
 }
+
+.model-wait { display: flex; align-items: center; gap: 16px; padding: 24px; border: 1px solid rgba(126, 159, 239, .25); border-radius: 12px; background: rgba(88, 119, 191, .09); color: #e4ebff; }
+.model-wait strong { font-size: 15px; }
+.model-wait p { margin: 7px 0 0; color: #a7b6d5; font-size: 13px; line-height: 1.6; }
+.model-wait.is-failed { border-color: rgba(239, 100, 115, .4); background: rgba(134, 42, 63, .15); }
+.model-wait-spinner { width: 26px; height: 26px; flex: 0 0 26px; border: 3px solid rgba(143, 174, 255, .25); border-top-color: #8faeff; border-radius: 50%; animation: model-wait-spin 1s linear infinite; }
+@keyframes model-wait-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .model-wait-spinner { animation: none; } }
