@@ -130,10 +130,13 @@ class KeyRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.submit(task_id)).status_code, 202)
         self.assertEqual((await self.client.get(f'/detect/tasks/{task_id}')).status_code, 401)
         self.assertEqual((await self.client.post('/detect/tasks/query',
-                         json={'task_id': task_id})).status_code, 401)
+                         json={'task_id': task_id})).status_code, 404)
         result = await self.client.get(f'/api/v1/detect/tasks/{task_id}?wait_seconds=0')
-        self.assertEqual(result.status_code, 202)
+        self.assertEqual(result.status_code, 404)
         result = await self.client.post('/api/v1/detect/tasks/query',
+                                       json={'task_id': task_id, 'wait_seconds': 0})
+        self.assertEqual(result.status_code, 404)
+        result = await self.client.post('/api/v2/detect/tasks/query',
                                        json={'task_id': task_id, 'wait_seconds': 0})
         self.assertEqual(result.status_code, 202)
         self.identity = {'user_id': 2, 'policy': POLICY}

@@ -128,10 +128,10 @@ class DetectionTaskStore:
             if existing:
                 if existing['request_source'] != request_source or existing['owner_user_id'] != owner_user_id:
                     raise ValueError('Request ID belongs to another task')
-                if owner_user_id is not None and existing['sha256'] != sha256:
+                if sha256 is not None and existing['sha256'] != sha256:
                     raise ValueError('Request ID belongs to another file')
                 return dict(existing)
-            if request_source in ('api', 'account') and connection.execute('SELECT 1 FROM detection_metrics WHERE task_id=?', (task_id,)).fetchone():
+            if connection.execute('SELECT 1 FROM detection_metrics WHERE task_id=?', (task_id,)).fetchone():
                 raise ExpiredRequest()
             count = connection.execute("SELECT COUNT(*) FROM detection_tasks WHERE status IN ('queued','running')").fetchone()[0]
             if count >= capacity:
@@ -383,12 +383,13 @@ class DetectionTaskStore:
             return dict(connection.execute('SELECT * FROM detection_tasks WHERE task_id=?', (task_id,)).fetchone())
 
     def record_account_result(self, task_id, owner_user_id, info, result=None, error=None, error_code=None):
+        source = 'web' if owner_user_id is None else 'account'
         now = datetime.now().isoformat()
         with self._lock, self._connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
             existing = connection.execute('SELECT * FROM detection_tasks WHERE task_id=?', (task_id,)).fetchone()
             if existing:
-                if (existing['request_source'] != 'account' or existing['owner_user_id'] != owner_user_id
+                if (existing['request_source'] != source or existing['owner_user_id'] != owner_user_id
                         or existing['sha256'] != info['sha256']):
                     raise ValueError('Request ID belongs to another task')
                 return dict(existing)
@@ -398,9 +399,9 @@ class DetectionTaskStore:
             connection.execute('''INSERT INTO detection_tasks
                 (task_id,status,filename,file_path,result_json,error,error_code,retryable,
                  created_at,updated_at,request_source,owner_user_id,sha256,file_size,client_seen_at)
-                VALUES (?,?,?,'',?,?,?,?,?,?,'account',?,?,?,?)''',
+                VALUES (?,?,?,'',?,?,?,?,?,?,?,?,?,?,?)''',
                 (task_id, status, info['filename'], json.dumps(result, ensure_ascii=False, default=str) if result else None,
-                 error, error_code, 0 if error else None, now, now, owner_user_id, info['sha256'], info['file_size'], now))
+                 error, error_code, 0 if error else None, now, now, source, owner_user_id, info['sha256'], info['file_size'], now))
             detection_metrics.begin(connection, task_id, info['sha256'])
             detection_metrics.finish(connection, task_id, result, status=status)
             detection_notifications.enqueue(connection, task_id)

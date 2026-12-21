@@ -204,6 +204,10 @@ class DetectionBatchStore:
 
 def enqueue_next(connection, capacity):
     """Append one batch item to the same bounded FIFO as single-file jobs."""
+    batch_active = connection.execute("""SELECT 1 FROM detection_tasks
+        WHERE request_source='batch' AND status IN ('queued','running') LIMIT 1""").fetchone()
+    if batch_active:
+        return
     active = connection.execute(
         "SELECT COUNT(*) FROM detection_tasks WHERE status IN ('queued','running')").fetchone()[0]
     if active >= capacity:

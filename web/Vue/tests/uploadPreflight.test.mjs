@@ -77,10 +77,14 @@ test('local hashing failure makes no server request', async () => {
   assert.equal(calls, 0)
 })
 
-test('anonymous upload is rejected before hashing or contacting the server', async () => {
-  let calls = 0
-  const args = options({ post: async () => { calls++ } })
-  args.hashFile = async () => { calls++; return sha256 }
-  await assert.rejects(submitWithPreflight(args), /请先登录/)
-  assert.equal(calls, 0)
+test('anonymous upload uses guest preflight and upload with the same request ID', async () => {
+  const calls = []
+  const api = { post: async (...args) => { calls.push(args); return { data: calls.length === 1
+    ? { upload_required: true, sha256 } : { status: 'queued' } } } }
+  await submitWithPreflight(options(api))
+  assert.equal(calls[0][0], '/api/detect/preflight')
+  assert.equal(calls[1][0], '/api/detect')
+  assert.equal(calls[0][2].headers['X-Detection-ID'], calls[1][2].headers['X-Detection-ID'])
+  assert.equal(calls[1][2].headers['X-Expected-SHA256'], sha256)
+  assert.equal(calls[0][2].headers['X-CSRF-Token'], undefined)
 })

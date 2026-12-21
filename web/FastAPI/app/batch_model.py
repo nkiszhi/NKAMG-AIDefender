@@ -1,4 +1,5 @@
 """Model directory adapter for one verified batch item per execution slot."""
+import hashlib
 import logging
 import re
 import shutil
@@ -8,7 +9,8 @@ from pathlib import Path
 import requests
 
 from .codefender_client import (
-    _endpoint_pool, _is_safe_container_name, _is_safe_container_path, parse_codefender_response,
+    DEFAULT_MODEL_NAMES, ModelServiceBusy, _endpoint_pool, _is_safe_container_name,
+    _is_safe_container_path, parse_codefender_response, scan_file,
 )
 from .config import settings
 from . import model_runtime
@@ -27,6 +29,44 @@ class BatchInputFailure(Exception):
 
 class BatchUnknown(Exception):
     pass
+
+
+def scan_batch_upload(row, mark_submitted):
+    """Run a verified batch item through the same endpoint pool as single uploads."""
+    path = Path(row['file_path'])
+    if not path.is_file() or path.is_symlink() or not re.fullmatch(r'[0-9a-f]{32}', row['task_id']):
+        raise BatchInputFailure('BATCH_FILE_MISSING')
+    try:
+        digest = hashlib.sha256()
+        with path.open('rb') as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                digest.update(chunk)
+    except OSError as error:
+        raise BatchInputFailure('BATCH_FILE_MISSING') from error
+    if digest.hexdigest() != row['sha256']:
+        raise BatchInputFailure('BATCH_FILE_MISMATCH')
+
+    mark_submitted(row['task_id'], '')
+    try:
+        models = scan_file(path)
+    except ModelServiceBusy as error:
+        raise BatchDeferred('MODEL_BUSY') from error
+    except Exception as error:
+        raise BatchUnknown('MODEL_STATUS_UNKNOWN') from error
+
+    ensemble = models.get('集成结果') or {}
+    verdict = ensemble.get('result')
+    if verdict not in ('Malicious', 'Benign') or ensemble.get('source') != 'models' or not all(
+        isinstance(models.get(name), dict) and models[name].get('result') in ('Malicious', 'Benign')
+        for name in DEFAULT_MODEL_NAMES
+    ):
+        raise BatchInputFailure('MODEL_REQUIRED_FEATURES_MISSING')
+    return {
+        'is_malicious': verdict == 'Malicious',
+        'virus_name': ensemble.get('display_result') or verdict,
+        'model_version': settings.model_revision,
+        'exe_result': models,
+    }
 
 
 def directory_result(payload, model_path, sha256):

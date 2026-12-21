@@ -14,7 +14,8 @@ import httpx
 from fastapi import FastAPI, HTTPException
 from pydantic import ValidationError
 
-from app.batch_model import BatchDeferred, BatchInputFailure, BatchUnknown, directory_result, scan_batch_item
+from app.batch_model import BatchDeferred, BatchInputFailure, BatchUnknown, directory_result, scan_batch_item, scan_batch_upload
+from app.codefender_client import DEFAULT_MODEL_NAMES, ModelServiceBusy
 from app.batch_routes import BatchManifest, create_batch_router
 from app.config import settings
 from app.detection_batches import BatchConflict, BatchNotFound, DetectionBatchStore
@@ -126,6 +127,47 @@ class BatchStoreTests(unittest.TestCase):
         self.assertEqual(result['status'], 'partial_failure')
         self.assertEqual(result['items'][1]['result'], {'is_malicious': True})
         self.assertTrue(Path(one['file_path']).is_file())
+
+    def test_batch_globally_uses_one_slot_and_single_uses_other(self):
+        first = self.create()
+        self.receive(first)
+        self.store.seal(first, 17, [])
+        second = self.store.create(18, **manifest())
+        self.receive(second, owner=18)
+        self.store.seal(second, 18, [])
+
+        batch_task = self.tasks.claim_next(2, batch_capacity=5)
+        self.assertEqual(batch_task['request_source'], 'batch')
+        self.assertIsNone(self.tasks.claim_next(2, batch_capacity=5))
+        self.tasks.create('single', 'single.exe', 'single.exe', capacity=5, request_source='api')
+        self.assertEqual(self.tasks.claim_next(2, batch_capacity=5)['task_id'], 'single')
+        self.tasks.complete('single', {})
+        self.assertIsNone(self.tasks.claim_next(2, batch_capacity=5))
+        self.tasks.finish_batch_attempt(batch_task['task_id'], 'completed', result={'is_malicious': False})
+        self.assertEqual(self.tasks.claim_next(2, batch_capacity=5)['owner_user_id'], 18)
+
+    def test_batch_upload_validates_models_and_file(self):
+        path = Path(self.folder.name) / 'sample.exe'
+        path.write_bytes(b'example')
+        row = {'file_path': str(path), 'task_id': 'a' * 32,
+               'sha256': hashlib.sha256(b'example').hexdigest()}
+        models = {name: {'result': 'Benign'} for name in DEFAULT_MODEL_NAMES}
+        models['集成结果'] = {'result': 'Benign', 'source': 'models'}
+        submitted = Mock()
+        with patch('app.batch_model.scan_file', return_value=models):
+            result = scan_batch_upload(row, submitted)
+        self.assertFalse(result['is_malicious'])
+        self.assertEqual(len(result['exe_result']), 34)
+        submitted.assert_called_once()
+        with patch('app.batch_model.scan_file', side_effect=ModelServiceBusy):
+            with self.assertRaises(BatchDeferred):
+                scan_batch_upload(row, Mock())
+        with patch('app.batch_model.scan_file', return_value={'集成结果': models['集成结果']}):
+            with self.assertRaises(BatchInputFailure):
+                scan_batch_upload(row, Mock())
+        path.write_bytes(b'changed')
+        with self.assertRaises(BatchInputFailure):
+            scan_batch_upload(row, Mock())
 
     def test_defer_and_recover_before_and_after_submission(self):
         batch = self.create(2)

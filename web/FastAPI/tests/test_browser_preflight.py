@@ -110,6 +110,34 @@ class BrowserPreflightTests(unittest.TestCase):
         self.assertEqual(result['status'], 'completed')
         self.assertEqual(self.store.detection_summary()['received_total'], 1)
 
+    def test_guest_hit_and_account_task_isolation(self):
+        body = main.UploadPreflight(sha256=SHA, filename='sample.exe', file_size=4)
+        with patch.object(main.sample_repository, 'find_malicious', return_value={'sha256': SHA, 'source': 'malicious_pe'}):
+            result = asyncio.run(main._upload_preflight(body, ID))
+        self.assertFalse(result['upload_required'])
+        self.assertEqual(self.store.get(ID)['request_source'], 'web')
+        status = asyncio.run(main.detection_task_status_secure(main.WebTaskQuery(task_id=ID), Response()))
+        self.assertEqual(status['status'], 'completed')
+        account_id = 'c' * 32
+        self.store.record_account_result(account_id, 17, {'filename': 'a.exe', 'sha256': SHA, 'file_size': 4}, {'sha256': SHA})
+        with self.assertRaises(main.HTTPException) as caught:
+            asyncio.run(main.detection_task_status_secure(main.WebTaskQuery(task_id=account_id), Response()))
+        self.assertEqual(caught.exception.status_code, 404)
+
+    def test_guest_miss_queues_and_rejects_a_different_hash(self):
+        sample = self.root / 'guest-upload'
+        sample.write_bytes(b'test')
+        info = {'filename': 'sample.exe', 'sha256': SHA, 'is_pe': True, 'file_size': 4}
+        with patch.object(main, 'save_upload', AsyncMock(return_value=(sample, info))), \
+             patch.object(main, '_lookup_uploaded_sample', AsyncMock(return_value=(None, None))), \
+             patch.object(main, 'task_wakeup', asyncio.Event()):
+            result = asyncio.run(main._account_detect_file(None, Response(), object(), ID, SHA))
+        self.assertEqual(result['status'], 'queued')
+        self.assertEqual(self.store.get(ID)['request_source'], 'web')
+        with self.assertRaises(main.HTTPException) as caught:
+            asyncio.run(main._account_detect_file(None, Response(), object(), ID, 'd' * 64))
+        self.assertEqual(caught.exception.status_code, 409)
+
     def test_json_route_accepts_request_and_rejects_invalid_schema(self):
         async def request(values):
             sent = []

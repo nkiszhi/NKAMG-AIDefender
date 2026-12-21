@@ -80,7 +80,7 @@ async function refresh() {
   if (busy.value) return
   busy.value = true
   try {
-    const { data } = await props.api.get(`${props.baseUrl}/public/detection-stats`, { timeout: 10000 })
+    const { data } = await props.api.get(`${props.baseUrl}/detection-stats`, { timeout: 10000 })
     if (data.available !== true || data.statistics_version !== 2) throw new Error('unavailable')
     snapshot.value = data
     error.value = ''

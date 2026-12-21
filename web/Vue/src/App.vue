@@ -235,7 +235,7 @@
       <div v-if="portalRole !== 'user' && searchBuilderOpen" class="portal-search-builder"><label>时间范围<select v-model="portalFilters.time"><option>任意时间</option><option>最近 7 天</option><option>最近 30 天</option><option>最近一年</option></select></label><label>威胁判定<select v-model="portalFilters.verdict"><option>全部判定</option><option>恶意</option><option>可疑</option><option>良性</option></select></label><label>数据类型<select v-model="portalFilters.source"><option>全部来源</option><option>样本报告</option><option>URL 情报</option><option>社区线索</option></select></label><button type="button" @click="submitPortalSearch">应用条件</button></div>
       <p v-if="portalSearchMessage" class="portal-search-message" role="status">{{ portalSearchMessage }}</p>
 
-      <div class="portal-dashboard-heading"><div><span class="eyebrow">{{ portalRole === 'user' ? 'YOUR WORKSPACE' : 'THREAT LANDSCAPE' }}</span><h2>{{ portalRole === 'user' ? '个人工作区' : '威胁态势概览' }}</h2></div><span class="portal-dashboard-date">{{ portalRoleLabel }} · 本地测试环境</span></div>
+      <div class="portal-dashboard-heading"><div><span class="eyebrow">{{ portalRole === 'user' ? 'YOUR WORKSPACE' : 'THREAT LANDSCAPE' }}</span><h2>{{ portalRole === 'user' ? '个人工作区' : '威胁态势概览' }}</h2></div><span class="portal-dashboard-date">{{ portalRoleLabel }}</span></div>
       <div class="portal-overview-grid" :class="{ 'portal-overview-admin': portalRole === 'admin' }">
         <article class="portal-overview-card"><span>恶意样本</span><strong>{{ stats.samples?.malicious_total != null ? formatNumber(stats.samples.malicious_total) : '—' }}</strong><small>{{ stats.samples?.malicious_total != null ? '样本库累计记录' : stats.reason }}</small></article>
         <article class="portal-overview-card"><span>恶意域名情报</span><strong>{{ stats.domains?.total != null ? formatNumber(stats.domains.total) : '—' }}</strong><small>{{ stats.domains?.total != null ? '域名情报累计记录' : stats.reason }}</small></article>
@@ -266,7 +266,7 @@
       <AptSampleBrowser v-if="portalRole === 'advanced' && portalSession?.user.capabilities?.includes('download.sample')" @open-sample="openSampleReport($event)" />
     </section>
 
-    <section v-if="portalUser && activePortalPage === 'home' && portalAnalysisVisible" class="portal-analysis-page">
+    <section v-if="activePortalPage === 'home' && portalAnalysisVisible && (portalUser || portalUrlDetection)" class="portal-analysis-page">
       <div v-if="!uploadResult" class="portal-analysis-heading"><button class="back-button" type="button" @click="returnToWorkbench">返回工作台</button><h2>{{ portalUrlDetection ? 'URL DGA 检测' : portalSearchActive ? (portalRole === 'user' && portalDetectedQueryType.key === 'hash' ? '样本库查询' : '情报查询') : '样本检测' }}</h2></div>
       <div v-if="loading || portalSearchLoading || portalUrlDetection?.loading" class="portal-analysis-progress" role="status" aria-live="polite">
         <div class="portal-logo-scanner" aria-hidden="true"><img src="/nkamg-logo.png" alt="" /><span class="portal-logo-scan-line"></span></div>
@@ -413,7 +413,7 @@
       <nav class="workbench-tabs" aria-label="检测类型">
         <button id="tool-tab-file" class="workbench-tab" :class="{ 'is-active': activeToolTab === 'file' }" type="button" :aria-selected="activeToolTab === 'file'" @click="activeToolTab = 'file'">FILE</button>
         <button v-if="!portalUser" id="tool-tab-url" class="workbench-tab" :class="{ 'is-active': activeToolTab === 'url' }" type="button" :aria-selected="activeToolTab === 'url'" @click="activeToolTab = 'url'">URL</button>
-        <button v-if="!portalUser" id="tool-tab-search" class="workbench-tab" :class="{ 'is-active': activeToolTab === 'search' }" type="button" :aria-selected="activeToolTab === 'search'" @click="activeToolTab = 'search'">SEARCH</button>
+        <button v-if="!portalUser" id="tool-tab-search" class="workbench-tab" :class="{ 'is-active': activeToolTab === 'search' }" type="button" :aria-selected="activeToolTab === 'search'" @click="activeToolTab = 'search'">SHA256</button>
         <a class="workbench-tab github-shortcut" href="https://github.com/nkiszhi/NKAMG-AIDefender" target="_blank" rel="noopener noreferrer" aria-label="打开 NKAMG-AIDefender GitHub 代码仓库（新窗口）" title="GitHub 代码仓库">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 .9a11.1 11.1 0 0 0-3.51 21.63c.56.1.76-.24.76-.54v-2.08c-3.1.68-3.76-1.32-3.76-1.32-.5-1.3-1.24-1.65-1.24-1.65-1.01-.69.08-.68.08-.68 1.12.08 1.71 1.15 1.71 1.15 1 .1.98 2.02 3.32 1.47.1-.72.39-1.22.7-1.5-2.48-.28-5.1-1.24-5.1-5.5 0-1.22.44-2.21 1.15-2.99-.12-.28-.5-1.42.11-2.96 0 0 .94-.3 3.05 1.14a10.6 10.6 0 0 1 5.55 0c2.12-1.44 3.05-1.14 3.05-1.14.61 1.54.23 2.68.11 2.96.72.78 1.15 1.77 1.15 2.99 0 4.27-2.62 5.21-5.12 5.49.4.34.75 1.02.75 2.06v3.06c0 .3.2.65.77.54A11.1 11.1 0 0 0 12 .9Z"/></svg>
         </a>
@@ -443,6 +443,10 @@
             <div class="panel-feature-mark url-feature-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M19.5 28.5l-3 3a7 7 0 0 1-9.9-9.9l8-8a7 7 0 0 1 9.9 0"/><path d="M28.5 19.5l3-3a7 7 0 0 1 9.9 9.9l-8 8a7 7 0 0 1-9.9 0"/><path d="M17 31l14-14"/></svg></div>
             <h2>URL DGA 检测</h2>
             <p>分析 URL 主机名的 DGA 特征，不会访问网站或跟随跳转。</p>
+            <form class="hash-search" @submit.prevent="detectPortalUrl(guestUrlQuery)">
+              <input v-model.trim="guestUrlQuery" type="text" maxlength="2048" spellcheck="false" placeholder="输入域名或 URL" aria-label="域名或 URL" />
+              <button type="submit" :disabled="!guestUrlQuery || portalUrlDetection?.loading">检测</button>
+            </form>
           </div>
         </section>
         <section v-show="activeToolTab === 'search'" class="tool-panel search-panel">
@@ -754,12 +758,20 @@
 
     <ApiReference v-if="activePortalPage === 'api-docs'" />
 
-    <div v-if="portalAuthMode" class="portal-modal-backdrop" @click.self="portalAuthMode = ''">
+    <div v-if="portalAuthMode" class="portal-modal-backdrop">
       <section class="portal-auth-modal" role="dialog" aria-modal="true" :aria-labelledby="'portal-auth-title'">
         <button class="portal-modal-close" type="button" aria-label="关闭" @click="portalAuthMode = ''">×</button>
         <div class="eyebrow">NKAMG · AIDefender</div>
-        <h2 id="portal-auth-title">{{ portalAuthMode === 'register' ? '创建账号' : '登录' }}</h2>
-        <p>{{ portalAuthMode === 'register' ? '使用邮箱注册，无需手机号。' : '登录以访问个人记录和 API Key。' }}</p>
+        <h2 id="portal-auth-title">{{ portalRegistrationComplete ? '注册成功' : portalAuthMode === 'register' ? '创建账号' : '登录' }}</h2>
+        <template v-if="portalRegistrationComplete">
+          <div class="portal-registration-success" role="status" aria-live="polite">
+            <strong>账号已创建</strong>
+            <p>请使用注册邮箱和设置的密码登录。</p>
+          </div>
+          <button class="portal-primary-button portal-auth-submit" type="button" @click="openPortalAuth('login')">前往登录</button>
+        </template>
+        <template v-else>
+        <p>{{ portalAuthMode === 'register' ? '使用邮箱注册。' : '登录以访问个人记录和 API Key。' }}</p>
         <label v-if="portalAuthMode === 'register'">用户名<input v-model="portalAuthForm.name" autocomplete="username" placeholder="设置显示名称" /></label>
         <label>邮箱<input v-model="portalAuthForm.email" type="email" autocomplete="email" placeholder="name@example.com" /></label>
         <label>密码<input v-model="portalAuthForm.password" type="password" :autocomplete="portalAuthMode === 'register' ? 'new-password' : 'current-password'" placeholder="输入密码" /></label>
@@ -768,6 +780,7 @@
         <p v-if="portalAuthNotice" role="status">{{ portalAuthNotice }}</p>
         <button class="portal-primary-button portal-auth-submit" type="button" :disabled="portalAuthBusy" @click="submitPortalAuth">{{ portalAuthBusy ? '处理中…' : portalAuthMode === 'register' ? '注册' : '登录' }}</button>
         <p class="portal-auth-footnote">{{ portalAuthMode === 'register' ? '邮箱验证后创建真实账号并自动分配专属 Key。密码须为12至128个字符。注册后可使用邮箱和密码登录。' : '使用注册邮箱和密码登录。' }}</p>
+        </template>
       </section>
     </div>
 
@@ -832,6 +845,7 @@ const portalSearchLoading = ref(false)
 const portalSearchActive = ref(false)
 let portalSearchGeneration = 0
 const portalUrlDetection = ref(null)
+const guestUrlQuery = ref('')
 let portalUrlController
 const urlDgaModelCount = 10
 const urlVerdictLabels = ['未检出 DGA 特征', '检出 DGA 特征', '疑似 DGA']
@@ -1073,6 +1087,7 @@ watch(activePortalPage, page => {
 const searchBuilderOpen = ref(false)
 const portalFilters = ref({ time: '任意时间', verdict: '全部判定', source: '全部来源' })
 const portalAuthMode = ref('')
+const portalRegistrationComplete = ref(false)
 const portalAuthError = ref('')
 const portalAuthNotice = ref('')
 const portalAuthBusy = ref(false)
@@ -1205,6 +1220,7 @@ const sampleAttackSources = computed(() => {
 
 function openPortalAuth(mode) {
   portalAuthMode.value = mode
+  portalRegistrationComplete.value = false
   portalAuthError.value = ''
   portalAuthNotice.value = ''
 }
@@ -1218,7 +1234,18 @@ async function portalAuthRequest(path, body, { method = 'POST', signal } = {}) {
   })
   const result = await response.json().catch(() => ({}))
   if (!response.ok) {
-    const error = new Error(typeof result.detail === 'string' ? result.detail : '请求失败，请稍后重试。')
+    const fieldMessages = {
+      email: '请输入有效邮箱地址。',
+      display_name: '用户名须为 1 至 100 个字符。',
+      password: '密码须为 12 至 128 个字符。',
+      code: '请输入邮件中的 6 位数字验证码。',
+      challenge_id: '验证码状态无效，请重新获取。'
+    }
+    const invalidField = Array.isArray(result.detail) && path === '/auth/register'
+      ? result.detail.find(item => fieldMessages[item.loc?.[1]])?.loc?.[1]
+      : null
+    const error = new Error(typeof result.detail === 'string' ? result.detail :
+      fieldMessages[invalidField] || '请求失败，请检查填写的信息后重试。')
     error.status = response.status
     throw error
   }
@@ -1279,24 +1306,41 @@ async function submitPortalAuth() {
     portalAuthError.value = '请先为当前邮箱获取验证码。'
     return
   }
+  const name = portalAuthForm.value.name.trim()
+  if (!name || [...name].length > 100) {
+    portalAuthError.value = '用户名须为 1 至 100 个字符。'
+    return
+  }
+  const passwordLength = [...portalAuthForm.value.password].length
+  if (passwordLength < 12 || passwordLength > 128) {
+    portalAuthError.value = '密码须为 12 至 128 个字符。'
+    return
+  }
+  if (!/^[0-9]{6}$/.test(portalAuthForm.value.code)) {
+    portalAuthError.value = '请输入邮件中的 6 位数字验证码。'
+    return
+  }
   portalAuthBusy.value = true
   portalAuthError.value = ''
   portalAuthNotice.value = ''
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 30000)
   try {
-    const result = await portalAuthRequest('/auth/register', {
+    await portalAuthRequest('/auth/register', {
       email: portalAuthForm.value.email.trim(),
-      display_name: portalAuthForm.value.name,
+      display_name: name,
       password: portalAuthForm.value.password,
       code: portalAuthForm.value.code,
       challenge_id: portalChallenge.value.id
-    })
+    }, { signal: controller.signal })
     portalAuthForm.value.password = ''
     portalAuthForm.value.code = ''
     portalChallenge.value = null
-    portalAuthNotice.value = `注册成功，账号角色为${result.role === 'admin' ? '管理员' : '普通用户'}，专属 Key 已分配。请切换到登录并使用注册密码登录。`
+    portalRegistrationComplete.value = true
   } catch (error) {
-    portalAuthError.value = error.message || '注册失败，请稍后重试。'
+    portalAuthError.value = error.status ? error.message : '注册结果暂未确认，请先尝试登录或联系管理员核实。'
   } finally {
+    clearTimeout(timeout)
     portalAuthBusy.value = false
   }
 }
