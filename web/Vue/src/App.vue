@@ -596,12 +596,12 @@
           <strong>{{ storedReport ? (ensembleLabel || (ensembleResult ? '未取得有效CoDefender结果' : 'CoDefender结果尚未补充')) : detectionFailure ? '分析失败 · 未取得CoDefender结果' : uploadResult.partial ? '等待CoDefender结果' : (ensembleLabel || '未取得有效结果') }}</strong>
           <span v-if="!storedReport && !uploadResult.partial && ensembleLabel === 'Malicious'" class="ensemble-verdict-note">引擎未返回恶意等级</span>
         </div>
-        <div v-if="ensembleResult?.source === 'models'" class="ensemble-verdict-metrics">
-          <span v-if="ensembleResult.probability != null">综合评分 <b>{{ getProbabilityPercent(ensembleResult.probability) }} 分</b></span>
-          <span>有效模型 <b>{{ ensembleResult.ok_models }}/{{ ensembleResult.total_models }}</b></span>
+        <div v-if="reportMetrics" class="ensemble-verdict-metrics">
+          <span>综合评分 <b>{{ reportMetrics.probability == null ? "—" : getProbabilityPercent(reportMetrics.probability) + " 分" }}</b></span>
+          <span>有效模型 <b>{{ reportMetrics.count }}</b></span>
         </div>
         </div>
-        <div v-if="ensembleResult?.source === 'models' && groupedModelSummaries.length" class="ensemble-feature-summary" aria-label="各类型恶意判定数 / 有效模型数及得分">
+        <div v-if="reportMetrics && groupedModelSummaries.length" class="ensemble-feature-summary" aria-label="各类型恶意判定数 / 有效模型数及得分">
           <div v-for="group in groupedModelSummaries" :key="group.name" :class="{ 'is-high': group.percent >= 50 }" :title="group.name + ' · 恶意判定数 / 有效模型数'">
             <span>{{ featureShortNames[group.name] || group.name }}</span>
             <b>{{ group.malicious }}/{{ group.total }}</b>
@@ -830,7 +830,7 @@ import { hashFile } from './hashFile.js'
 import { submitWithPreflight } from './uploadPreflight.js'
 import { mergeLocalFileInfo } from './localPeInfo.js'
 import { installSecureTransport } from './secureTransport.js'
-import { hasStoredModelReport, initialReportSection } from './storedModelReport.js'
+import { ensembleMetrics, hasStoredModelReport, initialReportSection } from './storedModelReport.js'
 
 const DetectionStats = defineAsyncComponent(() => import('./DetectionStats.vue'))
 const LibraryInsights = defineAsyncComponent(() => import('./LibraryInsights.vue'))
@@ -2195,6 +2195,9 @@ const modelRows = computed(() => Object.entries(modelResults.value).map(([model,
   result: data.result,
   reason: displayModelReason(data.reason)
 })))
+const reportMetrics = computed(() => ensembleMetrics(
+  ensembleResult.value, uploadResult.value?.stored_model_report, modelRows.value
+))
 const groupModelsByFeature = ref(false)
 const modelFeatureOrder = ['Raw Byte', 'Byte Statistics', 'PE Structure', 'Imports', 'Strings', 'Opcode', 'Function Embedding', 'Control-Flow Graph', 'Image Features', 'Hash & Metadata']
 const modelFeatureMap = {
