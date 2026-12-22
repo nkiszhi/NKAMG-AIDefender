@@ -101,11 +101,19 @@
 
       try {
         if (typeof window.nkamgSecureFetch !== 'function') throw new Error('加密传输客户端尚未初始化')
-        const sessionResponse = await fetch('/auth/me', { credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
-        const session = await sessionResponse.json().catch(() => ({}))
-        if (!sessionResponse.ok && sessionResponse.status !== 401) throw new Error('账号状态暂不可用，请稍后重试')
+        // URL DGA is a public tool. The account probe is only used to attach
+        // CSRF to an authenticated request. A temporary auth-service failure
+        // must not block a guest request when the DGA endpoint is available.
+        let sessionResponse = null
+        let session = {}
+        try {
+          sessionResponse = await fetch('/auth/me', { credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
+          session = await sessionResponse.json().catch(() => ({}))
+        } catch (error) {
+          if (error.name === 'AbortError') throw error
+        }
         const headers = { 'Content-Type': 'application/json' }
-        if (sessionResponse.ok && session.csrf_token) headers['X-CSRF-Token'] = session.csrf_token
+        if (sessionResponse?.ok && session.csrf_token) headers['X-CSRF-Token'] = session.csrf_token
         const response = await window.nkamgSecureFetch('/api-backend/dga/predict', {
           method: 'POST',
           headers,

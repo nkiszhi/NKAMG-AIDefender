@@ -1154,7 +1154,10 @@ async def _upload_preflight(body: UploadPreflight, x_detection_id: str, owner_us
         model_results['集成结果'] = ensemble
     ensemble_label = ((ensemble or {}).get('display_result') or (ensemble or {}).get('result')) if isinstance(ensemble, dict) else None
     result = {
-        'success': True, 'hash_search': True, 'hash_type': 'sha256', 'query_hash': sha256,
+        # This is still a file-upload result. The UI uses hash_search to choose
+        # the visible workbench tab, so marking this preflight hit as a manual
+        # SHA256 search hides the completed report while FILE remains active.
+        'success': True, 'hash_search': False, 'hash_type': 'sha256', 'query_hash': sha256,
         'sha256': sha256, 'filename': body.filename, 'original_filename': body.filename,
         'file_size': body.file_size, 'is_pe': True, 'pe_structure_checked': False,
         'file_uploaded': False, 'database_hit': is_malicious, 'record_found': True, 'model_skipped': True,

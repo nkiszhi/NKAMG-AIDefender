@@ -347,7 +347,13 @@ export default defineConfig({
   server: {
     port: 9528,
     strictPort: true,
+    allowedHosts: ['malware.adversarylabx.com', '82.156.70.96'],
     proxy
   },
-  preview: { port: 9528, strictPort: true, proxy }
+  preview: {
+    port: 9528,
+    strictPort: true,
+    allowedHosts: ['malware.adversarylabx.com', '82.156.70.96'],
+    proxy
+  }
 })

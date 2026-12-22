@@ -39,6 +39,7 @@ class BrowserPreflightTests(unittest.TestCase):
             repeat = self.preflight(sha=SHA.upper())
         self.assertEqual(result, repeat)
         self.assertFalse(result['upload_required'])
+        self.assertFalse(result['result']['hash_search'])
         self.assertFalse(result['result']['file_uploaded'])
         self.assertFalse(result['result']['pe_structure_checked'])
         self.assertEqual(result['result']['verdict'], 'Malicious')
