@@ -2409,6 +2409,11 @@ async function restoreDetectionTask() {
     if (data?.status === 'completed') {
       clearSavedTask(context)
       loading.value = false
+      // A page refresh can restore a task after the server has already
+      // completed it. Keep the completed report visible instead of only
+      // clearing the local task marker and leaving the workbench blank.
+      const result = data.result || data.data?.result || data.report || data.data
+      if (result && typeof result === 'object') setDetectionResult(result)
       return
     }
   } catch (error) {
