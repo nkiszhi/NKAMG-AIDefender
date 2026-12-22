@@ -45,7 +45,7 @@ class DetectionTaskStore:
                 connection.execute('ALTER TABLE detection_tasks ADD COLUMN owner_user_id INTEGER')
             connection.execute('CREATE INDEX IF NOT EXISTS task_owner ON detection_tasks(request_source, owner_user_id)')
             for name, definition in [('sha256', 'TEXT'), ('file_size', 'INTEGER NOT NULL DEFAULT 0'),
-                                     ('error_code', 'TEXT'), ('retryable', 'INTEGER')]:
+                                     ('error_code', 'TEXT'), ('retryable', 'INTEGER'), ('force_models', 'INTEGER NOT NULL DEFAULT 0')]:
                 if name not in columns:
                     connection.execute(f'ALTER TABLE detection_tasks ADD COLUMN {name} {definition}')
             connection.execute('''CREATE TABLE IF NOT EXISTS model_memory_failures (
@@ -113,7 +113,7 @@ class DetectionTaskStore:
                 detection_notifications.enqueue(connection, task_id)
         return self.get(task_id)
 
-    def create(self, task_id, filename, file_path, capacity, sha256=None, request_source='web', file_size=0, owner_user_id=None, api_policy=None):
+    def create(self, task_id, filename, file_path, capacity, sha256=None, request_source='web', file_size=0, owner_user_id=None, api_policy=None, force_models=False):
         if request_source not in ('web', 'api', 'account'):
             raise ValueError('Invalid request source')
         if (request_source == 'account' and owner_user_id is None
@@ -140,11 +140,29 @@ class DetectionTaskStore:
                 api_quota.charge(connection, owner_user_id, task_id, api_policy)
             connection.execute('INSERT INTO detection_tasks(task_id,status,filename,file_path,created_at,updated_at,request_source,owner_user_id) VALUES(?,?,?,?,?,?,?,?)',
                                (task_id, 'queued', filename, str(file_path), now, now, request_source, owner_user_id))
-            connection.execute('UPDATE detection_tasks SET client_seen_at=? WHERE task_id=?', (now, task_id))
+            connection.execute('UPDATE detection_tasks SET client_seen_at=?,force_models=? WHERE task_id=?', (now, int(bool(force_models)), task_id))
             connection.execute('UPDATE detection_tasks SET sha256=?,file_size=? WHERE task_id=?',
                                (sha256, max(0, int(file_size)), task_id))
             detection_metrics.begin(connection, task_id, sha256)
             return dict(connection.execute('SELECT * FROM detection_tasks WHERE task_id=?', (task_id,)).fetchone())
+
+    def duration_estimate(self, file_size, revision):
+        with self._connect() as connection:
+            rows = connection.execute("SELECT file_size,result_json FROM detection_tasks WHERE status='completed' AND result_json IS NOT NULL ORDER BY created_at DESC LIMIT 300").fetchall()
+        candidates = []
+        for row in rows:
+            try:
+                result = json.loads(row['result_json'])
+                timing = result.get('timing') or {}
+                seconds = float(timing['processing_seconds']) + float(timing.get('queue_seconds', 0))
+                if result.get('model_version') == revision and not result.get('model_skipped') and result.get('detection_mode') == 'models' and 0 < seconds < 3600:
+                    candidates.append((row['file_size'], seconds))
+            except (ValueError, TypeError, AttributeError, KeyError):
+                continue
+        similar = [seconds for size, seconds in candidates if file_size > 0 and file_size / 2 <= size <= file_size * 2]
+        values = similar if len(similar) >= 5 else [seconds for _, seconds in candidates]
+        return {'seconds': max(1, round(sum(values) / len(values))) if len(values) >= 5 else None,
+                'sample_count': len(values), 'similar_size': len(similar) >= 5}
 
     def limit_api_poll(self, owner_user_id, policy=None):
         with self._lock, self._connect() as connection:

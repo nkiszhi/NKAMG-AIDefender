@@ -533,14 +533,20 @@ async def _search_sample_hash(value: str) -> dict:
     if kind != 'sha256' and sample_repository.sha256_only:
         raise HTTPException(status_code=422, detail='当前样本库仅支持SHA256精确查询')
     query_id = await asyncio.to_thread(task_store.begin_hash_query, kind, normalized)
+    cached = await asyncio.to_thread(aidpe_outbox.cached_result, normalized) if kind == 'sha256' else None
     try:
-        record = await asyncio.to_thread(sample_repository.find_by_hash, normalized)
+        record = None if cached else await asyncio.to_thread(sample_repository.find_by_hash, normalized)
     except RuntimeError as error:
         await asyncio.to_thread(task_store.finish_hash_query, query_id, 'failed')
         raise HTTPException(status_code=503, detail='样本库暂不可用') from error
     await asyncio.to_thread(task_store.finish_hash_query, query_id, 'hit' if record else 'miss',
                             record.get('sha256') if record else None,
                             _stored_query_verdict(record) if record else None)
+    if cached:
+        cached_models = dict(cached.get('models') or {})
+        record = {'sha256': normalized, 'source': 'web_upload', 'model_version': cached.get('model_version'),
+                  'detection_status': cached.get('detection_status'), 'codefender_result': cached.get('codefender_result'),
+                  **cached_models}
     public_record = SampleRepository.public_fields(record)
     is_malicious = bool(record and record.get('source') == 'malicious_pe')
     models = dict(public_record.get('model_results') or {})
@@ -553,10 +559,12 @@ async def _search_sample_hash(value: str) -> dict:
         'success': True, 'hash_search': True, 'hash_type': kind,
         'query_hash': normalized, 'database_hit': is_malicious,
         'record_found': bool(record),
+        'cache_state': cached.get('_cache_state') if cached else None,
+        'awaiting_replication': bool(cached and cached.get('_cache_state') in {'pending', 'writing'}),
         'detection_mode': 'models' if models else 'hash_search', 'model_skipped': True,
         'verdict': ('Malicious' if is_malicious else ensemble_label) if record else 'Unknown',
         'detection_status': public_record.get('detection_status') if record else 'not_detected',
-        'reason': ('已读取检测结果' if record else
+        'reason': ('检测结果已暂存，正在同步到主数据库' if cached and cached.get('_cache_state') in {'pending', 'writing'} else '已读取检测结果' if record else
                    '样本库未匹配到该指纹' if sample_repository.configured else '样本库未配置'),
         'filename': identity.get('文件名', '-'),
         'sha256': identity.get('SHA256', normalized if kind == 'sha256' else ''),
@@ -737,7 +745,7 @@ async def _process_detection_task(task_id: str, file_path: Path, row: dict) -> N
             task_store.update_progress(task_id, {'file_info': info, **payload})
         api_request = row.get('request_source') == 'api'
         result = await _run_detection(file_path, info, on_progress=None if api_request else progress,
-                                      force_models=api_request)
+                                      force_models=api_request or bool(row.get('force_models')))
         result['model_version'] = settings.model_revision
         result['uploaded_at'] = row.get('created_at')
         result['timing'] = {'queue_seconds': round(queued_seconds, 3),
@@ -852,6 +860,7 @@ class UploadPreflight(BaseModel):
     sha256: str = Field(min_length=64, max_length=64, pattern=r'^[a-fA-F0-9]{64}$')
     filename: str = Field(min_length=1, max_length=255)
     file_size: int = Field(strict=True, ge=0)
+    force_models: bool = Field(default=False, strict=True)
 
 
 @app.post('/detect/preflight')
@@ -1127,12 +1136,16 @@ async def _upload_preflight(body: UploadPreflight, x_detection_id: str, owner_us
         return {**task_store.public_status(existing), 'upload_required': False}
     if await asyncio.to_thread(task_store.request_was_recorded, x_detection_id):
         raise HTTPException(status_code=409, detail='此请求已结束且报告已过期，请重新选择文件')
+    if body.force_models:
+        estimate = await asyncio.to_thread(task_store.duration_estimate, body.file_size, settings.model_revision)
+        return {'upload_required': True, 'request_id': x_detection_id, 'sha256': sha256, 'duration_estimate': estimate}
     try:
         record = await asyncio.to_thread(sample_repository.find_malicious, sha256)
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail='样本库暂不可用，请稍后重试') from error
     if not record:
-        return {'upload_required': True, 'request_id': x_detection_id, 'sha256': sha256}
+        return {'upload_required': True, 'request_id': x_detection_id, 'sha256': sha256,
+                'duration_estimate': await asyncio.to_thread(task_store.duration_estimate, body.file_size, settings.model_revision)}
     public_record = SampleRepository.public_fields(record)
     is_malicious = public_record.get('source') == 'malicious_pe'
     model_results = dict(public_record.get('model_results') or {})
@@ -1211,20 +1224,20 @@ def _replicated_result_matches(record: dict, payload: dict) -> bool:
 
 @app.post("/detect")
 async def detect(request: Request, response: Response, x_detection_id: str = Header(default=''),
-                 x_expected_sha256: str = Header(default='')) -> dict:
+                 x_expected_sha256: str = Header(default=''), force_models: bool = False) -> dict:
     if request.cookies.get(COOKIE_NAME) or request.headers.get('authorization'):
         raise HTTPException(403, '请使用账号检测入口')
     async with single_file_form(request) as form:
         items = list(form.multi_items())
         if len(items) != 1 or items[0][0] != 'file' or not isinstance(items[0][1], StarletteUploadFile):
             raise HTTPException(422, '每次必须且只能上传一个 file 文件')
-        return await _account_detect_file(None, response, items[0][1], x_detection_id, x_expected_sha256)
+        return await _account_detect_file(None, response, items[0][1], x_detection_id, x_expected_sha256, force_models)
 
 
 @app.post('/detect/account')
 async def account_detect(request: Request, response: Response,
                          x_detection_id: str = Header(default=''),
-                         x_expected_sha256: str = Header(default='')) -> dict:
+                         x_expected_sha256: str = Header(default=''), force_models: bool = False) -> dict:
     identity = await _account_identity(request)
     if not {'detection.file', 'query.sha256'}.issubset(identity['user']['capabilities']):
         raise HTTPException(403, '当前账号没有文件检测或样本查询权限')
@@ -1232,10 +1245,10 @@ async def account_detect(request: Request, response: Response,
         items = list(form.multi_items())
         if len(items) != 1 or items[0][0] != 'file' or not isinstance(items[0][1], StarletteUploadFile):
             raise HTTPException(422, '每次必须且只能上传一个 file 文件')
-        return await _account_detect_file(identity, response, items[0][1], x_detection_id, x_expected_sha256)
+        return await _account_detect_file(identity, response, items[0][1], x_detection_id, x_expected_sha256, force_models)
 
 
-async def _account_detect_file(identity, response, file, x_detection_id, x_expected_sha256):
+async def _account_detect_file(identity, response, file, x_detection_id, x_expected_sha256, force_models=False):
     if identity and not {'detection.file', 'query.sha256'}.issubset(identity['user']['capabilities']):
         raise HTTPException(403, detail='当前账号没有文件检测或样本查询权限')
     owner_user_id = identity['user']['id'] if identity else None
@@ -1273,7 +1286,7 @@ async def _account_detect_file(identity, response, file, x_detection_id, x_expec
                               reason=info['pe_info'].get('reason') or '不是有效PE样本',
                               model_skipped=True, database_hit=False)
         else:
-            result, _ = await _lookup_uploaded_sample(info)
+            result, _ = (None, None) if force_models else await _lookup_uploaded_sample(info)
         if result is not None:
             row = await asyncio.to_thread(task_store.record_account_result, x_detection_id, owner_user_id, info, result)
         elif await asyncio.to_thread(task_store.memory_failure, sha256, settings.model_revision):
@@ -1284,7 +1297,7 @@ async def _account_detect_file(identity, response, file, x_detection_id, x_expec
                 task_store.create, x_detection_id, info['filename'], file_path,
                 settings.max_queued_scans + settings.max_concurrent_scans,
                 sha256=sha256, request_source=request_source, file_size=info['file_size'],
-                owner_user_id=owner_user_id))
+                owner_user_id=owner_user_id, force_models=force_models))
             try:
                 row = await asyncio.shield(admission)
             except asyncio.CancelledError:

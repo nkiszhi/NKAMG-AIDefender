@@ -297,7 +297,16 @@
     <section v-if="activePortalPage === 'home' && portalAnalysisVisible && (portalUser || portalUrlDetection)" class="portal-analysis-page">
       <div v-if="!uploadResult" class="portal-analysis-heading"><button class="back-button" type="button" @click="returnToWorkbench">返回工作台</button><h2>{{ portalUrlDetection ? 'URL DGA 检测' : portalSearchActive ? (portalRole === 'user' && portalDetectedQueryType.key === 'hash' ? '样本库查询' : '情报查询') : '样本检测' }}</h2></div>
       <div v-if="loading || portalSearchLoading || portalUrlDetection?.loading" class="portal-analysis-progress" role="status" aria-live="polite">
-        <div class="portal-logo-scanner" aria-hidden="true"><img src="/nkamg-logo.png" alt="" /><span class="portal-logo-scan-line"></span></div>
+        <div class="scan-pair">
+                  <div class="portal-logo-scanner" aria-hidden="true"><img src="/nkamg-logo.png" alt="" /><span class="portal-logo-scan-line"></span></div>
+          <div v-if="loading" class="scan-time" aria-live="off">
+            <div><b>{{ clockText((waitNow - waitStartedAt) / 1000) }}</b><span>已等待</span></div>
+            <i>/</i>
+            <div :title="durationEstimate?.sample_count ? '最近 ' + durationEstimate.sample_count + ' 次成功检测，含排队，不含上传' : '至少需要 5 次成功检测'">
+              <b>{{ clockText(durationEstimate?.seconds) }}</b><span>{{ durationEstimate?.similar_size ? '相近大小历史平均' : '历史平均' }}</span>
+            </div>
+          </div>
+        </div>
         <div class="portal-analysis-progress-copy"><strong>{{ portalUrlDetection?.loading ? '正在检测 URL 主机名' : portalSearchLoading ? (portalRole === 'user' && portalDetectedQueryType.key === 'hash' ? '正在查询样本库' : '正在查询情报') : '正在分析样本' }}</strong><p>{{ portalUrlDetection?.query || (portalSearchLoading ? portalSearchQuery : detectionMessage) }}</p></div>
       </div>
       <p v-if="portalUrlDetection?.error" class="portal-analysis-error" role="alert">{{ portalUrlDetection.error }}</p>
@@ -463,7 +472,7 @@
               <el-button type="primary" :loading="loading" @click="selectFile">选择待检文件</el-button>
               <span>单文件不超过 {{ formatFileSize(maxUploadSize) }}</span>
             </div>
-            <div v-if="loading" class="upload-progress" role="status"><span class="pulse-dot"></span>{{ detectionMessage }}</div>
+            <div v-if="loading" class="upload-progress" role="status"><span class="pulse-dot"></span>{{ detectionMessage }} · 已等待 {{ elapsedWait }}<span v-if="durationEstimate?.seconds != null"> · 历史平均检测 {{ Math.round(durationEstimate.seconds) }} 秒（含排队，不含上传）</span></div>
             <el-alert v-if="detectionFailure" type="error" :closable="false" show-icon title="分析失败 · Failed" role="alert">
               <p>{{ detectionFailure.detail }}</p>
               <p v-if="detectionFailure.code">错误码：{{ detectionFailure.code }}</p>
@@ -549,6 +558,7 @@
               {{ uploadResult.is_pe ? 'PE结构：有效' : '检测失败：非 PE 文件' }}
             </el-tag>
             <el-tag v-if="uploadResult.hash_search" :type="uploadResult.database_hit ? 'danger' : 'info'">{{ uploadResult.database_hit ? '判断恶意' : uploadResult.record_found ? '已有检测结果' : '查询未命中 · 不代表安全' }}</el-tag>
+            <el-tag v-if="uploadResult.awaiting_replication" type="warning">检测结果等待同步</el-tag>
             <el-tag v-else-if="uploadResult.database_hit" type="danger">判断恶意</el-tag>
             <el-tag v-else-if="uploadResult.is_pe && uploadResult.record_found" type="info">已有检测结果</el-tag>
             <el-tag v-else-if="uploadResult.is_pe && uploadResult.partial" type="info">待分析结果</el-tag>
@@ -557,11 +567,26 @@
             </el-tag>
           </div>
         </div>
-        <el-radio-group v-model="showSection">
-          <el-radio-button v-for="item in sectionOptions" :key="item.value" :label="item.value">
-            {{ item.label }}
-          </el-radio-button>
-        </el-radio-group>
+        <div class="result-head-file-summary" aria-label="检测样本基础信息">
+          <div class="result-head-file-primary">
+            <div><span>文件名</span><b>{{ uploadResult.filename || uploadResult.query_hash || '-' }}</b></div>
+            <div><span>SHA256</span><b class="mono">{{ uploadResult.sha256 || uploadResult.query_hash || '-' }}</b></div>
+          </div>
+          <div class="result-head-file-secondary">
+            <div v-if="uploadResult.file_size != null"><span>大小</span><b>{{ formatFileSize(uploadResult.file_size) }}</b></div>
+            <div v-if="peInfo?.format || uploadResult.file_type"><span>格式</span><b>{{ peInfo?.format || uploadResult.file_type }}</b></div>
+            <div v-if="uploadResult.detection_time"><span>检测时间</span><b>{{ uploadResult.detection_time }}</b></div>
+          </div>
+        </div>
+        <div class="result-head-actions">
+          <button class="redetect-button" type="button" :disabled="loading" @click="requestRedetection">重新检测</button>
+          <input ref="redetectInput" type="file" hidden @change="selectRedetectionFile" />
+          <el-radio-group v-model="showSection">
+            <el-radio-button v-for="item in sectionOptions" :key="item.value" :label="item.value">
+              {{ item.label }}
+            </el-radio-button>
+          </el-radio-group>
+        </div>
       </div>
 
       <div v-if="isModelReport || storedReport" class="ensemble-verdict" :class="ensembleResult?.result === 'Malicious' ? 'is-malicious' : ensembleResult?.result === 'Benign' ? 'is-benign' : 'is-pending'" role="status">
@@ -2047,6 +2072,57 @@ function togglePortalTheme() {
 }
 const modelsOpen = ref(['modelCatalog', 'sampleLibrary'])
 const loading = ref(false)
+const lastDetectionFile = ref(null)
+let lastFileDigest = ''
+const redetectInput = ref(null)
+const redetectExpectedSha = ref('')
+const durationEstimate = ref(null)
+const waitStartedAt = ref(0)
+const waitNow = ref(Date.now())
+function clockText(seconds) {
+  if (seconds == null) return '—'
+  const n = Math.max(0, Math.floor(seconds))
+  return [Math.floor(n / 60), n % 60].map(v => String(v).padStart(2, '0')).join(':')
+}
+let waitClock
+const elapsedWait = computed(() => {
+  const seconds = Math.max(0, Math.floor((waitNow.value - waitStartedAt.value) / 1000))
+  return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
+})
+watch(loading, value => {
+  clearInterval(waitClock)
+  if (value) {
+    waitStartedAt.value = Date.now()
+    waitNow.value = Date.now()
+    waitClock = setInterval(() => { waitNow.value = Date.now() }, 1000)
+  }
+}, { flush: 'sync' })
+async function requestRedetection() {
+  if (loading.value) return
+  if (!window.confirm('重新检测将提交当前模型分析并计入检测用量，完成后更新数据库中的模型结果。是否继续？')) return
+  redetectExpectedSha.value = uploadResult.value?.sha256 || uploadResult.value?.query_hash || ''
+  const file = lastDetectionFile.value
+  if (file && redetectExpectedSha.value && lastFileDigest === redetectExpectedSha.value.toLowerCase()) {
+    await uploadFile(file, { forceModels: true })
+  } else {
+    ElMessage.info('请选择此报告对应的原始样本，系统会校验 SHA256 后重新检测')
+    redetectInput.value?.click()
+  }
+}
+async function selectRedetectionFile(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file || loading.value) return
+  if (file.size > maxUploadSize.value) { ElMessage.warning('文件超过上传大小限制'); return }
+  try {
+    const sha = await hashFile(file)
+    if (redetectExpectedSha.value && sha !== redetectExpectedSha.value.toLowerCase()) {
+      ElMessage.error('所选文件与当前报告的 SHA256 不一致'); return
+    }
+    await uploadFile(file, { forceModels: true })
+  } catch (error) { ElMessage.error(error.message || '无法读取样本') }
+}
+
 const maxUploadSize = ref(100 * 1024 * 1024)
 const detectionMessage = ref('正在检测，可刷新页面继续等待')
 const detectionFailure = ref(null)
@@ -2189,6 +2265,7 @@ onMounted(async () => {
   await restoreDetectionTask()
 })
 onUnmounted(() => {
+  clearInterval(waitClock)
   portalAdminController?.abort()
   clearPortalOwnKey()
   clearPortalApiUsage()
@@ -2323,6 +2400,7 @@ function openBatchDetectionReport({ batchId, item }) {
 }
 
 function resetResult() {
+  lastDetectionFile.value = null
   reportBatchId.value = ''
   localFileInfo.value = null
   detectionFailure.value = null
@@ -2333,6 +2411,7 @@ function resetResult() {
 }
 
 async function searchSample() {
+  lastDetectionFile.value = null
   localFileInfo.value = null
   if (!/^[0-9a-fA-F]{64}$/.test(hashQuery.value)) {
     ElMessage.warning('请输入64位十六进制SHA256')
@@ -2376,7 +2455,7 @@ function handleDrop(event) {
   uploadFile(files[0])
 }
 
-async function uploadFile(file) {
+async function uploadFile(file, options = {}) {
   if (loading.value) return
   if (file.size > maxUploadSize.value) {
     ElMessage.warning(`文件超过大小限制：${formatFileSize(maxUploadSize.value)}`)
@@ -2386,6 +2465,9 @@ async function uploadFile(file) {
   portalAnalysisDismissed.value = false
   resetResult()
   modelsOpen.value = []
+  lastFileDigest = ''
+  lastDetectionFile.value = file
+  durationEstimate.value = null
   loading.value = true
   const randomBytes = new Uint8Array(16)
   window.crypto.getRandomValues(randomBytes)
@@ -2399,7 +2481,13 @@ async function uploadFile(file) {
   localStorage.setItem(phaseKey, 'preparing')
   try {
     const response = await submitWithPreflight({ file, api: apiService, baseUrl: apiBaseUrl.value,
-      requestId, hashFile, signal: detectionAbort.signal,
+      requestId, hashFile: async (...args) => {
+        const digest = await hashFile(...args)
+        if (options.forceModels && digest !== redetectExpectedSha.value.toLowerCase()) throw new Error('文件与当前报告不匹配')
+        if (lastDetectionFile.value === file) lastFileDigest = digest
+        return digest
+      }, signal: detectionAbort.signal, forceModels: options.forceModels === true,
+      onEstimate: estimate => { durationEstimate.value = estimate },
       csrfToken: context.csrfToken, isCurrent: () => detectionContextIsCurrent(context),
       onFileInfo: info => { localFileInfo.value = info },
       onPhase: (phase, percent) => {

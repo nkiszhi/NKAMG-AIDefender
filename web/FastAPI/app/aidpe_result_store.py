@@ -218,7 +218,11 @@ class ResultOutbox:
             return {"sha256": row["sha256"], "payload": json.loads(row["payload_json"]), "attempts": row["attempts"]}
 
     def mark_replicated(self, sha256):
-        self._update(sha256, "replicated", None, None)
+        # The primary readback is the durable handoff point. Remove the local
+        # cache row so later searches use the replicated database record.
+        with closing(sqlite3.connect(self.path, timeout=10)) as connection:
+            connection.execute("DELETE FROM aidpe_result_outbox WHERE sha256=?", (sha256,))
+            connection.commit()
 
     def mark_retry(self, sha256, attempts, error):
         delay = min(300, 5 * (2 ** min(max(attempts, 0), 6)))
@@ -230,6 +234,26 @@ class ResultOutbox:
                 next_attempt=COALESCE(?,next_attempt),lease_at=NULL,last_error=?,updated_at=? WHERE sha256=?""",
                 (state, next_attempt, error, datetime.now(timezone.utc).isoformat(), sha256))
             connection.commit()
+
+    def cached_result(self, sha256):
+        """Return the newest local result while primary replication is pending."""
+        sha256 = str(sha256 or '').lower()
+        if not SHA256_RE.fullmatch(sha256):
+            return None
+        with closing(sqlite3.connect(self.path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            row = connection.execute(
+                "SELECT payload_json,state,updated_at FROM aidpe_result_outbox WHERE sha256=? "
+                "AND state IN ('pending','writing','replicated')", (sha256,)).fetchone()
+        if not row:
+            return None
+        try:
+            payload = json.loads(row['payload_json'])
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+        payload['_cache_state'] = row['state']
+        payload['_cache_updated_at'] = row['updated_at']
+        return payload
 
     def due_count(self):
         with closing(sqlite3.connect(self.path, timeout=10)) as connection:
