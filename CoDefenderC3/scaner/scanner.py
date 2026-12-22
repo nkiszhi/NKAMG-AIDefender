@@ -540,6 +540,12 @@ class HashSignatureDB:
     @staticmethod
     def _open_rw(path):
         conn = sqlite3.connect(path, check_same_thread=False)
+        # auto_vacuum must be chosen while the database is still empty. Setting
+        # it here means every new shard starts out reclaimable, so deleting a
+        # signature gives the pages back instead of leaving them in the file
+        # forever. Existing shards keep their current mode; the production
+        # volume converts those in the background.
+        conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         return conn

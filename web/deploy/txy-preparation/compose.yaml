@@ -1,0 +1,48 @@
+name: aidefender-report-infra
+services:
+  opensearch:
+    image: public.ecr.aws/opensearchproject/opensearch@sha256:69588c664014fa3d3260ed5dd337f8538fec94790dad00bfbe92301eaaaac240
+    container_name: aidefender-trace-search
+    restart: unless-stopped
+    mem_limit: 3g
+    cpus: 2
+    environment:
+      discovery.type: single-node
+      node.store.allow_mmap: "false"
+      OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g
+      OPENSEARCH_INITIAL_ADMIN_PASSWORD: ${OPENSEARCH_ADMIN_PASSWORD:?required}
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_PERFORMANCE_ANALYZER_AGENT_CLI: "true"
+    ports: ["127.0.0.1:19220:9200"]
+    volumes:
+      - /srv/aidefender/search/opensearch:/usr/share/opensearch/data
+      - ./opensearch.yml:/usr/share/opensearch/config/opensearch.yml:ro
+      - ./security:/usr/share/opensearch/config/opensearch-security:ro
+      - ./certs/node.pem:/usr/share/opensearch/config/certs/node.pem:ro
+      - ./certs/node-key.pem:/usr/share/opensearch/config/certs/node-key.pem:ro
+      - ./certs/root-ca.pem:/usr/share/opensearch/config/certs/root-ca.pem:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl --cacert config/certs/root-ca.pem -sSf -u admin:$$OPENSEARCH_INITIAL_ADMIN_PASSWORD https://localhost:9200/_cluster/health >/dev/null"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+    logging:
+      options: {max-size: "10m", max-file: "3"}
+  ai:
+    image: ghcr.m.daocloud.io/ggml-org/llama.cpp@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a
+    container_name: aidefender-ai
+    restart: unless-stopped
+    user: "65534:65534"
+    read_only: true
+    tmpfs: ["/tmp:size=128m"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 4g
+    cpus: 2
+    ports: ["127.0.0.1:18080:8080"]
+    volumes:
+      - /srv/aidefender/models:/models:ro
+    command: ["-m", "/models/qwen2.5-3b-instruct-q4_k_m.gguf", "--host", "0.0.0.0", "--port", "8080", "-t", "2", "-c", "2048", "-np", "1", "--alias", "qwen2.5-3b-instruct"]
+    logging:
+      options: {max-size: "10m", max-file: "3"}

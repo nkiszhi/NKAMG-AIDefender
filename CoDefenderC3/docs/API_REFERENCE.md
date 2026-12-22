@@ -62,6 +62,8 @@ curl -sS "$BASE/metrics"
 
 `/health` 和 `/model-info` 仅当 MalGraph 模型可用时在顶层增加 `"malgraph": true`；否则省略，不返回 `false`。`model_count` 是实际加载的集成模型数量，不是每个样本实际参与推理的模型数，也不要写死为 `33`。
 
+下面示例里的 `model_path` 取决于部署用的 ini：当前交付镜像（`codefender-c3:smda-p10-main5`）是 `/app/published_model/trained_models_runtime.pkl`；main 分支的 ini 指向 `trained_models_runtime_mg.pkl`。
+
 **`/health` 示例**
 
 ```json
@@ -210,7 +212,7 @@ curl -sS -N -F 'file=@./sample.exe' "$DEV_BASE/predict-stream"
 
 ### 5.1 POST /update-signatures
 
-请求体为 `multipart/form-data`，只接受一个 `file` 字段，文件名后缀为 `.zip`；不接收查询参数或旧的 `dir_path`、`week_id`。ZIP 根目录直接使用下表的路径，可省略某些操作目录；每个目录内可放多个 CSV，不接受嵌套目录中的文件，也不需要清单文件。
+请求体为 `multipart/form-data`，只接受一个 `file` 字段，文件名后缀为 `.zip`。ZIP 根目录直接使用下表的路径，可省略某些操作目录；每个目录内可放多个 CSV，不接受嵌套目录中的文件，也不需要清单文件。
 
 | ZIP 内路径 | CSV 字段及操作 |
 |---|---|
@@ -321,7 +323,7 @@ curl -sS "$BASE/admin/config"
 
 ### 6.3 POST /reload-model
 
-无请求体。可选查询参数 `model_path` 为**服务端可读且可信**的模型文件绝对路径；省略时重载当前模型。切换前须确认产物可信且与运行版本匹配。成功返回 `{"status":"reloaded","previous":{...},"current":{...}}`，包含模型路径、数量、视图和大小等摘要。目标不存在返回 `400`，加载失败返回 `500`。重载后用 `/readyz` 与 `/model-info` 确认结果；共享进程下，改动影响所有入口。
+无请求体。将新发布的模型文件放入根目录published_model路径下，然后调用接口即可。可选查询参数 `model_path` 为**服务端可读且可信**的模型文件绝对路径；省略时重载当前模型。切换前须确认产物可信且与运行版本匹配。成功返回 `{"status":"reloaded","previous":{...},"current":{...}}`，包含模型路径、数量、视图和大小等摘要。目标不存在返回 `400`，加载失败返回 `500`。重载后用 `/readyz` 与 `/model-info` 确认结果；共享进程下，改动影响所有入口。
 
 ## 7. 部署与联调注意事项
 

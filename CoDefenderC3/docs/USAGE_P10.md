@@ -1,15 +1,15 @@
 # p10 模型 + top-3 融合：使用说明
 
-当前最新部署是 **p10full 重训产物（32 模型）+ top-3 分位数融合**，不是旧的 33 模型 `ensemble.pkl`。
+当前最新部署是 **p10full 重训产物（33 模型：32 视图 + MalGraph）+ top-3 分位数融合**，不是旧的 33 模型 `ensemble.pkl`。
 权重与代码版本的对应关系见 [P10_WEIGHTS.md](P10_WEIGHTS.md)。
 
 ## 1. 组成
 
 | 文件 | 作用 |
 |---|---|
-| `trained_models_runtime.pkl` | 32 个模型的 state dict + input contract（含 5 个视角的标准化器）+ decision policy |
-| `fusion_policy.json` | `fusion-policy-v1`：32×101 分位节点、top-3 = EmberDNN / SaxeBerlinDNN / MarkovCNN、堆叠器系数、阈值 0.908063 |
-| `trained_models_runtime.pkl` + `fusion_policy_mg.json` | 33 模型版（多一个 MalGraph special 槽位） |
+| `trained_models_runtime.pkl` | 33 个模型的 state dict（32 视图 + MalGraph special 槽位）+ input contract（含 5 个视角的标准化器）+ decision policy |
+| `fusion_policy.json` | `fusion-policy-v1`：33×101 分位节点、top-3 = EmberDNN / SaxeBerlinDNN / MarkovCNN、堆叠器系数、阈值 0.901152（**生产判决不用它**，见第 4 节） |
+| `fusion_tiers/` | 按目标 FPR 拟合的 7 个档位策略文件（同一份权重与融合，只改阈值） |
 | `ensemble.pkl` | 旧版 33 模型生产权重（仅作回退，不参与 p10 判决） |
 
 ## 2. 启动
@@ -33,8 +33,7 @@ python -m uvicorn engine.app:app --host 0.0.0.0 --port 8000
 
 ```bash
 curl -s http://127.0.0.1:8000/health
-# 32 模型版：model_path=/app/published_model/trained_models_runtime.pkl、model_count=32、view_count=15
-# 33 模型版（带 MalGraph）：model_path=/app/published_model/trained_models_runtime_mg.pkl、model_count=33
+# 当前交付：model_path=/app/published_model/trained_models_runtime.pkl、model_count=33、malgraph=true
 
 curl -s -F "file=@/path/sample.exe" \
   "http://127.0.0.1:8000/predict-single?include_de=true"
@@ -43,12 +42,21 @@ curl -s -F "file=@/path/sample.exe" \
 
 ## 4. 判决与阈值
 
-- 融合分 `fused = 0.5 × stack(32 个分位特征) + 0.5 × mean(top-3 分位特征)`；
-  `fused > 0.908063` 判恶意。
-- 该阈值是在 p10 的 calibration 上按 **目标 FPR=1e-3** 选的；test 实测 FPR 0.0022、recall 0.209。
-- **换阈值**：用 calibration 分数重新选（`train/fusion_lab.py` / `train/export_fusion_policy.py --target-fpr`），
-  不要把 0.908063 直接套到别的权重上。
-- 缺任一模型时，`DecisionPolicy` 回退为加权平均并标 `fusion_applied=false`，不会用残缺输入做融合。
+- 融合分 `fused = 0.5 × stack(33 个分位特征) + 0.5 × mean(top-3 分位特征)`。
+- **生产判决是 `fused > 0.805653`**（bundle 内 `decision_policy.threshold`，`strict_gt`，calibrator = identity）。
+  `fusion_policy.json` 的 0.901152 只在 `FusionPolicy.decide()` 用，**生产不用**；
+  `fusion_tiers/` 的档位文件与 `fusion_policy.json` 只差 threshold，**在生产同样无效**。
+- **换工作点（不改权重/融合/校准）**：设 `CODEFENDER_DECISION_THRESHOLD`。
+  test（41,504 行，融合分 AUC 0.9320）实测：
+  0.4 → FP 4,677 / FPR 22.4% / recall 91.5%；
+  **0.805653 → FP 418 / FPR 2.00% / recall 60.9% / precision 96.8%（当前默认）**；
+  0.850189 → FP 209 / FPR 1.00% / recall 48.7%；0.901152 → FP 58 / FPR 0.28% / recall 24.4%。
+  （calibration 上按目标 FPR 拟合的档位在 test 上普遍超标 1.9–2.8×，选档请按实测 FPR。）
+- **重新拟合阈值**：用 calibration 分数重选（`train/fusion_lab.py` / `train/export_fusion_policy.py --target-fpr`），
+  不要把旧阈值直接套到别的权重上。
+- **缺模型时**：当前 bundle 是 `missing_model_policy = require_all`，缺任一模型该样本即"不可判"
+  （`DecisionUnavailable` → HTTP 500）。因此 **fast 通道（`include_de=false`）当前不可用**；
+  `renormalize` 才会回退为加权平均并标 `fusion_applied=false`（本文旧版描述与 bundle 不一致，待决策）。
 
 ## 5. 替换权重
 

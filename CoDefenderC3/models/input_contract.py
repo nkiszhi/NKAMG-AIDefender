@@ -5,6 +5,7 @@ No graph/external pipelines, extraction fallback, registry defaults or deploymen
 """
 from __future__ import annotations
 from dataclasses import dataclass
+import ast
 import hashlib
 import importlib
 import importlib.metadata
@@ -31,11 +32,64 @@ def file_hash(path):
     return h.hexdigest()
 
 
+# HTTP-layer decorators on the FastAPI entry module. Functions carrying these
+# are route/lifecycle plumbing, not feature preparation or model scoring, so
+# editing them must not invalidate a trained bundle. Everything else in
+# engine/app.py (feature extraction, per-model scoring, ensemble loading,
+# MalGraph helpers, fusion input shaping) stays pinned.
+_HTTP_DECORATORS = frozenset({
+    "get", "post", "put", "delete", "patch", "head", "options", "api_route",
+    "websocket", "on_event", "middleware", "exception_handler",
+})
+_HTTP_APP_NAMES = frozenset({"app", "web_app"})
+
+
+def _is_http_layer(node):
+    for decorator in getattr(node, "decorator_list", ()):
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        if not isinstance(target, ast.Attribute) or target.attr not in _HTTP_DECORATORS:
+            continue
+        owner = target.value
+        if isinstance(owner, ast.Name) and owner.id in _HTTP_APP_NAMES:
+            return True
+    return False
+
+
+def app_source_hash():
+    """Hash engine/app.py with route/lifecycle functions removed.
+
+    Line-based removal keeps the digest stable across Python versions (no
+    ast.dump dependence). Only module-level functions decorated as HTTP routes,
+    middleware, exception handlers or lifecycle hooks are excluded; nested
+    helpers inside them are removed together with the enclosing function.
+    """
+    path = PROJECT / "engine/app.py"
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines(keepends=True)
+    drop = set()
+    for node in ast.parse(text).body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if not _is_http_layer(node):
+            continue
+        start = min([decorator.lineno for decorator in node.decorator_list] + [node.lineno])
+        end = getattr(node, "end_lineno", None) or node.lineno
+        drop.update(range(start, end + 1))
+        # Separator blank lines belong to the removed block: adding a new route
+        # must not shift the digest merely by inserting a blank line before it.
+        cursor = start - 1
+        while cursor > 0 and not lines[cursor - 1].strip():
+            drop.add(cursor)
+            cursor -= 1
+    kept = "".join(line for number, line in enumerate(lines, 1) if number not in drop)
+    return hashlib.sha256(kept.encode("utf-8")).hexdigest()
+
+
 def implementation_revision():
-    return digest({name:file_hash(PROJECT/name) for name in
-                   ("models/input_contract.py", "models/contract_serialization.py",
-                    "models/ensemble.py", "engine/prediction_policy.py", "engine/feature_contract.py",
-                    "engine/app.py", "engine/contract_pipeline.py", "engine/staged_scan.py")})
+    return digest({name: (app_source_hash() if name == "engine/app.py" else file_hash(PROJECT / name))
+                   for name in ("models/input_contract.py", "models/contract_serialization.py",
+                                "models/ensemble.py", "engine/prediction_policy.py", "engine/feature_contract.py",
+                                "engine/app.py", "engine/contract_pipeline.py", "engine/staged_scan.py")})
 
 
 def freeze_constructor(cls, kwargs):

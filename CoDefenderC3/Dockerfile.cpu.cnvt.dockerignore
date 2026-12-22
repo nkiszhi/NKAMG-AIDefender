@@ -45,3 +45,22 @@ scaner/build_md5_db.py
 !signatures
 !signatures/**
 signatures/.writer.lock
+
+# Seeds are initialization-only inputs, never the runtime volume.
+signature-seeds/
+# legacy ensemble.pkl is deliberately never copied; published_model/ is the only release.
+
+# ── 发布产物必须逐字节进镜像（MANIFEST.json 门禁）─────────────────────
+# MANIFEST.json 为 published_model/ 下的每个文件记了 sha256，
+# check_published_model.py 会逐个核对"文件存在 + 摘要一致"。
+# 上面的 published_model/* 与全局 **/*.pyc / **/__pycache__ 会把
+# published_model/README.md 和 runtime/ 下的 cp311 .pyc 一并挡掉 → 校验必然
+# 报 "declared file missing"。这里用与根 .dockerignore 相同的写法整体放行
+# （根 .dockerignore 末尾也有 !published_model/**）。
+!published_model/**
+
+# Only the current delivery bundle goes into the image. The old bundle and the
+# intermediate republish copy stay on the Windows share as rollback copies;
+# MANIFEST.json declares just the unified file name.
+published_model/trained_models_runtime_mg.pkl.old
+published_model/trained_models_runtime_mg.repub.pkl

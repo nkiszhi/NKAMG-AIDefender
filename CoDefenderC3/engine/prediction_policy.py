@@ -277,7 +277,9 @@ def _format_model_result(
         "EnsemblePred": int(ens_pred_arr[0]),
         "ScoreRange": [round(float(scores_arr.min()), 4), round(float(scores_arr.max()), 4)],
         "AggregationMethod": "equal_weight_mean" if len(set(document["weights"])) == 1 else "weighted_mean",
-        "DecisionThreshold": document["threshold"],
+        # Report the boundary that actually decided this row: DecisionPolicy
+        # applies CODEFENDER_DECISION_THRESHOLD on top of the document.
+        "DecisionThreshold": row_decision.get("threshold", document["threshold"]),
         "DecisionComparator": document["comparator"],
         "AggregatedModels": row_decision["aggregated_models"],
         # ExcludedModels 报告的是**为什么**这个模型没投票：优先用记录里的 reason

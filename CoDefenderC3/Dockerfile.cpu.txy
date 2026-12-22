@@ -1,0 +1,175 @@
+# =============================================================================
+#  CoDefenderC3 —— CPU 纯模型镜像（TXY 交付，不带签名库）
+# =============================================================================
+#  用途：无签名卷、无 BinaryNinja、无 supervisor 的纯 CPU 推理容器。
+#  对外交付契约只承诺两个推理接口：
+#    POST /predict-single-detail   33 模型逐模型分数，precheck=none
+#    POST /predict-stream          dev 纯模型流式，precheck=none，逐模型进度
+#
+#  与 Dockerfile.cpu.cnvt 的区别：
+#    · 不 COPY signatures/，也不 COPY docker/stage_signature_volume.py；
+#      /app/signatures 与 /app/signature-seeds 都不存在。
+#    · HASH_DB_ENABLED=0 / FUZZY_DB_ENABLED=0 / REQUIRE_HASH_DB=0 /
+#      REQUIRE_ALLOWLIST=0，signature_runtime.acquire() 直接返回 None，
+#      任何接口都不会打开签名库，也不会做 hash 预检。
+#    · /predict-single-detail 本身固定 precheck='none'；/predict-stream 注册的
+#      是 engine.dev.streaming 的实现，两者都不走签名层。
+#    · 入口仍为 engine.app:app（唯一约定），默认端口 8000，与本机一致。
+#      /predict-single 与 /predict-directory 虽被框架挂载，但不属于本镜像
+#      承诺接口；调用方请固定使用上面两个接口。
+#
+#  ── 构建（在 CoDefenderC3/ 目录执行）──────────────────────────────────
+#      python docker/check_published_model.py
+#      python docker/check_context.py --dockerfile Dockerfile.cpu.txy
+#      docker build -f Dockerfile.cpu.txy -t codefender-c3:txy .
+#    配套 .dockerignore 为 Dockerfile.cpu.txy.dockerignore；它放行发布模型与
+#    应用代码，但明确排除 signatures/ 与 signature-seeds/。
+#
+#  ── 运行 ─────────────────────────────────────────────────────────────
+#      docker run -d --name cf-txy -p 127.0.0.1:8000:8000 codefender-c3:txy
+#    覆盖端口（如 18001）：
+#      docker run -d --name cf-txy -p 127.0.0.1:18001:18001 \
+#        -e CODEFENDER_PRODUCTION_PORT=18001 codefender-c3:txy
+#
+#  ── 自检 ─────────────────────────────────────────────────────────────
+#      curl -s http://127.0.0.1:8000/readyz     # {"ready":true,...}
+#      curl -s http://127.0.0.1:8000/health     # model_count 期望 33
+#      curl -s http://127.0.0.1:8000/metrics    # hash_db.enabled 期望 false
+#      curl -s http://127.0.0.1:8000/model-info # MalGraph 已加载
+#
+#  ── 调用示例 ─────────────────────────────────────────────────────────
+#      curl -sS -X POST http://127.0.0.1:8000/predict-single-detail \
+#        -F "file=@/path/to/sample.exe"
+#      curl -N -sS -X POST http://127.0.0.1:8000/predict-stream \
+#        -F "file=@/path/to/sample.exe"
+#
+#  ── 关键设计说明 ─────────────────────────────────────────────────────
+#    1) 不安装 ember：发布 bundle 即在该口径下验证；工作区也没有 _tools/ember。
+#    2) 不启用 supervisor：uvicorn 单进程直起 engine.app:app，避免 ini 的
+#       environment= 覆盖 Dockerfile ENV。
+#    3) SMDA 4.3.10 用 constraints-smda-validated.txt 钉死；MalGraph 图语义
+#       依赖 published_model/runtime 内的 SMDA 5.0.2，子进程隔离加载。
+#    4) CODEFENDER_ALLOW_RUNTIME_MISMATCH=1 只 waive 包版本，不 waive 源码
+#       implementation_revision、模型来源或特征契约。
+#    5) CODEBUDDY_SAFE_DELETE_ENABLED=0：防止 IDE 沙箱继承安全删除钩子，
+#       干扰签名更新线程（本镜像无签名层，仍显式置 0 作防御）。
+# =============================================================================
+
+ARG BASE_IMAGE=multiscan_basic_v3
+FROM ${BASE_IMAGE}
+
+ARG PYTORCH_INDEX_URL=https://mirrors.aliyun.com/pytorch-wheels/cpu/
+ARG PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple
+ARG TORCH_VERSION=2.6.0+cpu
+ARG TORCHVISION_VERSION=0.21.0+cpu
+
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+
+# ── 0. 基础镜像前置检查 ────────────────────────────────────────────────
+RUN python3 -c "import sys; assert sys.version_info >= (3, 11), \
+    'multiscan_basic_v3 must provide Python >= 3.11 for MalGraph SMDA 5.0.2 runtime; got ' + sys.version.split()[0]" && \
+    python3 -c "import importlib.util; assert importlib.util.find_spec('binaryninja') is None, \
+    'use plain multiscan_basic_v3, NOT the :with_binja variant'"
+
+# ── 1. torch + torchvision：CPU 版，钉死同一 ABI 代 ─────────────────────
+RUN python3 -m pip install --no-cache-dir --timeout 600 --progress-bar off \
+        --find-links "${PYTORCH_INDEX_URL}" \
+        -i "${PIP_INDEX_URL}" --trusted-host mirrors.cloud.tencent.com \
+        --upgrade --force-reinstall \
+        "torch==${TORCH_VERSION}" "torchvision==${TORCHVISION_VERSION}"
+
+# ── 2. torch_geometric（与 torch 解耦，单独装）─────────────────────────
+RUN python3 -m pip install --no-cache-dir --timeout 300 --progress-bar off \
+        -i "${PIP_INDEX_URL}" --trusted-host mirrors.cloud.tencent.com \
+        torch_geometric
+
+# ── 3. 运行时依赖 + **钉死的 SMDA 4.3.10 后端** ────────────────────────
+COPY requirements.txt constraints-smda-validated.txt ./
+RUN python3 -m pip install --no-cache-dir --timeout 300 --progress-bar off \
+        -i "${PIP_INDEX_URL}" --trusted-host mirrors.cloud.tencent.com \
+        -r requirements.txt -c constraints-smda-validated.txt && \
+    python3 -m pip check
+
+# ── 4. 构建期 ABI / 版本自检 ───────────────────────────────────────────
+RUN python3 -c "import torch, torchvision, smda; from torchvision.ops import nms; \
+assert torch.version.cuda is None, 'CPU image must use CPU-only torch'; \
+b = torch.tensor([[0.,0.,10.,10.],[0.,0.,9.,9.]]); s = torch.tensor([0.9,0.8]); \
+assert nms(b, s, 0.5).tolist() == [0], 'torchvision ABI mismatch'; \
+v = getattr(smda, '__version__', '?'); assert v == '4.3.10', 'D/E backend must be SMDA 4.3.10, got ' + v; \
+print('   CPU ABI OK: torch=%s torchvision=%s smda=%s' % (torch.__version__, torchvision.__version__, v))"
+
+# ── 5. 发布模型（大件先 COPY，复用构建层）───────────────────────────────
+COPY published_model/ ./published_model/
+COPY docker/check_published_model.py ./docker/check_published_model.py
+
+# ── 6. 签名库：本镜像刻意不 COPY ───────────────────────────────────────
+# 无 signatures/、无 signature-seeds/；配套 dockerignore 也明确挡住两者。
+
+# ── 7. 应用代码 ────────────────────────────────────────────────────────
+COPY config.py model_registry.py insn_categories.py ./
+COPY engine/             ./engine/
+COPY core/               ./core/
+COPY models/             ./models/
+COPY scaner/             ./scaner/
+COPY feature_extraction/ ./feature_extraction/
+
+# ── 7b. 构建期校验（必须在应用代码之后）─────────────────────────────────
+RUN python3 docker/check_published_model.py
+
+# ── 8. 运行期环境（纯模型口径）──────────────────────────────────────────
+ENV OPENBLAS_NUM_THREADS=1 \
+    OMP_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    NUMEXPR_NUM_THREADS=1 \
+    CUDA_VISIBLE_DEVICES="" \
+    CODEFENDER_MODEL_PATH=/app/published_model/trained_models_runtime_mg.pkl \
+    CODEFENDER_ENABLE_MALGRAPH=1 \
+    CODEFENDER_MALGRAPH_CKPT=/app/published_model/malgraph/best_checkpoint.pt \
+    CODEFENDER_MALGRAPH_VOCAB=/app/published_model/malgraph/train_external_function_name_vocab.jsonl \
+    CODEFENDER_MALGRAPH_SMDA_PATH=/app/published_model/runtime \
+    CODEFENDER_MALGRAPH_SMDA_VERSION=5.0.2 \
+    CODEFENDER_MALGRAPH_MAX_VOCAB_SIZE=1000 \
+    CODEFENDER_ALLOW_UNCERTIFIED_ARTIFACT=1 \
+    CODEFENDER_ALLOW_RUNTIME_MISMATCH=1 \
+    CODEFENDER_DISASM_BACKEND=smda \
+    CODEFENDER_MODEL_DEVICE=cpu \
+    CODEFENDER_MALGRAPH_DEVICE=cpu \
+    CODEFENDER_ENV=prod \
+    CODEFENDER_RUNTIME_CFG_DISABLE=1 \
+    CODEFENDER_INCLUDE_DE=1 \
+    CODEFENDER_HASH_DB_ENABLED=0 \
+    CODEFENDER_FUZZY_DB_ENABLED=0 \
+    CODEFENDER_REQUIRE_HASH_DB=0 \
+    CODEFENDER_REQUIRE_ALLOWLIST=0 \
+    CODEFENDER_PRODUCTION_SIGNATURE_DIR=/app/signatures-disabled \
+    CODEFENDER_HASH_DB_DIR=/app/signature-seeds-disabled \
+    CODEFENDER_ANALYSIS_TIMEOUT=600 \
+    CODEFENDER_REQUEST_TIMEOUT=900 \
+    CODEFENDER_HARD_TIMEOUT=960 \
+    CODEFENDER_MAX_CONCURRENT=1 \
+    CODEFENDER_PRODUCTION_HOST=0.0.0.0 \
+    CODEFENDER_PRODUCTION_PORT=8000 \
+    CODEBUDDY_SAFE_DELETE_ENABLED=0
+
+# ── 9. 导入自检：确认签名层关闭、两条交付接口存在 ───────────────────────
+RUN test ! -e /app/signatures && \
+    python3 -c "from engine.startup import configure_disassembly_backend; \
+assert configure_disassembly_backend() == 'smda'; \
+import config; assert config.ENV_PROFILE == 'prod'; \
+assert not config.HASH_DB_ENABLED and not config.FUZZY_DB_ENABLED; \
+assert not config.REQUIRE_HASH_DB and not config.REQUIRE_ALLOWLIST; \
+from engine.app import app, DISASM_BACKEND, DEFAULT_INCLUDE_DE; \
+assert DISASM_BACKEND == 'smda' and app.title == 'CoDefender production'; \
+assert DEFAULT_INCLUDE_DE is True, '33-model contract requires include_de=true'; \
+paths = {getattr(route, 'path', '') for route in app.routes}; \
+assert '/predict-single-detail' in paths, 'missing /predict-single-detail'; \
+assert '/predict-stream' in paths, 'missing /predict-stream'; \
+print('   engine import + txy pure-model contract OK')"
+
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=300s --retries=3 \
+    CMD python3 -c "import json, os, urllib.request; p = os.environ.get('CODEFENDER_PRODUCTION_PORT', '8000'); r = urllib.request.urlopen('http://127.0.0.1:%s/readyz' % p, timeout=3); assert r.status == 200 and json.load(r).get('ready') is True"
+
+# 端口可由 -e CODEFENDER_PRODUCTION_PORT 覆盖（默认 8000，与 start_local.sh 一致）。
+CMD ["sh", "-c", "exec python3 -m uvicorn engine.app:app --host 0.0.0.0 --port \"${CODEFENDER_PRODUCTION_PORT:-8000}\" --workers 1"]

@@ -1,0 +1,109 @@
+{
+  "prepared_date": "2026-12-13",
+  "status": "report-mysql-retired-opensearch-json-small-batch-verified",
+  "index_proposal": "trace-samples-v1",
+  "source_path_base": "workspace-root",
+  "files": [
+    {
+      "path": "github/NKAMG-AIDefender-login/web/FastAPI/migrations/platform/0001_account_foundation.sql",
+      "bytes": 6798,
+      "sha256": "001bed1cb99b73d129ac7c2a95e7cd621ee0a93994800e6b0c514f89cbdc1b4f"
+    },
+    {
+      "path": "github/NKAMG-AIDefender-login/web/FastAPI/migrations/platform/0002_ai_chat_permission.sql",
+      "bytes": 312,
+      "sha256": "af176601e1a7adfbcc145e44090d5531636577ba45a8d195eee923f2cab368c5"
+    },
+    {
+      "path": "github/NKAMG-AIDefender-login/web/FastAPI/migrations/platform/0002_email_registration.sql",
+      "bytes": 699,
+      "sha256": "6948463440c52817dd3d350a714a8d7161090172508df798853d74d7b8a38846"
+    },
+    {
+      "path": "github/NKAMG-AIDefender-login/web/FastAPI/migrations/platform/0003_ai_chat_for_users.sql",
+      "bytes": 176,
+      "sha256": "55f6967aa820db5bba14df957496df50507d3f3dce5f6e134b490e4c4072d8f4"
+    },
+    {
+      "path": "github/NKAMG-AIDefender-login/web/FastAPI/migrations/platform/0003_auth_sessions.sql",
+      "bytes": 467,
+      "sha256": "bb44fff37ae45ef683e64696bfd27199f4351cd12d1da24ef6f011dd359b4aa1"
+    },
+    {
+      "path": "github/NKAMG-AIDefender-login/web/FastAPI/migrations/platform/0004_user_task_history.sql",
+      "bytes": 705,
+      "sha256": "fc3602a0391e5d38e2cd144263754928fbc0c955af4587b379371c376ccbfef0"
+    },
+    {
+      "path": "github/NKAMG-AIDefender-login/web/FastAPI/migrations/platform/0005_sample_community.sql",
+      "bytes": 507,
+      "sha256": "e9a838ea96384112c8c46189600b0164b99ab9587845376da61f2f141b2d1ff3"
+    },
+    {
+      "path": "github/NKAMG-AIDefender-login/web/FastAPI/migrations/platform/0006_notification_preferences.sql",
+      "bytes": 322,
+      "sha256": "290cd99da2d1984b78097c1a805ba3e14e0b2ef49cd428183ef785dc157193ad"
+    },
+    {
+      "path": "00_文档维护/开发中/sample_trace_docker_poc_20261207/mysql/init.sql",
+      "bytes": 2079,
+      "sha256": "ba75cc4b6cd311636c5e02cb388dd7a1bc23bb29b6850915c0755883e8dfaed5"
+    },
+    {
+      "path": "00_文档维护/开发中/sample_trace_docker_poc_20261207/importer/import_vt_reports.py",
+      "bytes": 32669,
+      "sha256": "689002e31c06b2390e7ea8a189499c39be7be7dd21d826464c1cf53f2a272f50"
+    },
+    {
+      "path": "github/NKAMG-AIDefender-login/web/FastAPI/knowledge/attack.json.gz",
+      "bytes": 10590964,
+      "sha256": "ef9a5307841098a3bdb235dbcc2a4be9b65d902b57d3b23c971679af77c35a84"
+    },
+    {
+      "path": "github/NKAMG-AIDefender-login/web/deploy/txy-preparation/trace_schema.sql",
+      "bytes": 2180,
+      "sha256": "763defec08154378dc8b0cc84081f63db088b6edd4d437534f8b9f0265c78240"
+    },
+    {
+      "path": "github/NKAMG-AIDefender-login/web/deploy/txy-preparation/trace_index_mapping.json",
+      "bytes": 3248,
+      "sha256": "cb81d75b7ba6ad12e9a6e53df943e0089881538fd6831177ee527d31047d6ec1"
+    },
+    {
+      "path": "github/NKAMG-AIDefender-login/web/deploy/txy-preparation/compose.yaml",
+      "bytes": 2139,
+      "sha256": "691c7b2a7bc9bcae326c3fb2cb6dcd03291eb995e1e3176ec648cda3b37862e4"
+    },
+    {
+      "path": "github/NKAMG-AIDefender-login/web/deploy/txy-preparation/initialize.py",
+      "bytes": 3926,
+      "sha256": "1afd30c694d886ae8033b6922ec22fed2439e69511066e1a0f95b7b9358ed622"
+    },
+    {
+      "path": "github/NKAMG-AIDefender-login/web/deploy/txy-preparation/prepare_search.py",
+      "bytes": 4342,
+      "sha256": "0a9256ed8ddcad896951f9fe77ce2827c62f7e4087cc5cb51be3821366143936"
+    },
+    {
+      "path": "github/NKAMG-AIDefender-login/web/deploy/txy-preparation/verify.py",
+      "bytes": 3798,
+      "sha256": "79fc089cdf55b263525c88fe532d99e59a8ae90b2703cd87ca5cdd3c91a35bf0"
+    },
+    {
+      "path": "github/NKAMG-AIDefender-login/web/deploy/txy-preparation/README.md",
+      "bytes": 4313,
+      "sha256": "b90459a45ddffdecedd5c315f9d9f8c064bb05b37963c73655dbe8ed162e087c"
+    },
+    {
+      "path": "github/NKAMG-AIDefender-login/web/deploy/txy-preparation/report_store.py",
+      "bytes": 2116,
+      "sha256": "e3090e6fac6cb01d299a0929c25d4eaa094101bb6c35b2c35a42b8ed07240f1c"
+    }
+  ],
+  "model": {
+    "name": "Qwen2.5-3B-Instruct Q4_K_M",
+    "bytes": 2104932768,
+    "sha256": "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d"
+  },
+  "report_storage": "OpenSearch + JSON + report_catalog.json"
+}

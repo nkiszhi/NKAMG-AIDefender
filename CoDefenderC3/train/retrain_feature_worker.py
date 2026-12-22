@@ -119,11 +119,34 @@ def extract(sample, contract):
         values = ex.extract_de(str(sample))
         if mod.de_features_are_empty(values):
             raise ContractError("SMDA has no instructions/functions")
+        if degenerate_de(values):
+            raise ContractError("SMDA produced a degenerate D/E (no opcode n-grams)")
         features.update({k: values[k] for k in wanted & SMDA_FEATURES})
     contract.validate_features(features)
     if "torch" in sys.modules:
         raise ContractError("worker imported forbidden training runtime")
     return "ok", features, ""
+
+
+
+def degenerate_de(values):
+    """A D/E row without opcode n-grams carries no usable disassembly.
+
+    The 2026-11 cache stored exactly such rows as "ok": D01 held a single
+    token and D02 was all zero, so 8.5% of train, 21% of calibration and 12.5%
+    of test were trained and fitted on an empty disassembly. Measured on the
+    test role the two conditions coincide perfectly (5,187 rows, none with
+    D01 == 0 and none with D02 all-zero while D01 > 1), so dropping them
+    removes only that population.
+    """
+    import numpy as np
+    d02 = values.get("D02")
+    if d02 is not None and not bool(np.any(np.asarray(d02))):
+        return True
+    d01 = values.get("D01")
+    if d01 is not None and int(np.count_nonzero(np.asarray(d01))) <= 1:
+        return True
+    return False
 
 
 def apply_address_space_limit():
