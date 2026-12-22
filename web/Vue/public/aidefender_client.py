@@ -82,9 +82,9 @@ class AIDefenderClient:
     @staticmethod
     def _file_content(path):
         with Path(path).open('rb') as source:
-            content = source.read(50 * 1024 * 1024 + 1)
-        if len(content) > 50 * 1024 * 1024:
-            raise ValueError('客户端单文件上限为50 MiB')
+            content = source.read(10 * 1024 * 1024 + 1)
+        if len(content) > 10 * 1024 * 1024:
+            raise ValueError('客户端单文件上限为10 MiB')
         return content
 
     def _upload(self, endpoint, content, metadata=None):

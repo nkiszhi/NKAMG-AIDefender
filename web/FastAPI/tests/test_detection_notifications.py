@@ -47,7 +47,7 @@ class DetectionNotificationTests(unittest.TestCase):
         self.assertTrue(self.delivery.deliver_one())
         self.assertFalse(self.delivery.deliver_one())
         self.assertEqual(self.events()[0]['status'], 'sent')
-        self.recipient.assert_called_once_with(17)
+        self.recipient.assert_called_once_with(17, is_batch=False)
         args = self.smtp.call_args.args
         self.assertEqual(args[1], 'owner@example.com')
         self.assertIn('检出风险', args[3])
@@ -173,8 +173,10 @@ class DetectionNotificationTests(unittest.TestCase):
             self.assertIn("u.status='active'", sql)
             self.assertIn('email_verified_at IS NOT NULL', sql)
             self.assertIn('u.email_normalized AS email', sql)
-            self.assertIn('LEFT JOIN user_notification_preferences', sql)
-            self.assertIn('COALESCE(p.detection_email_enabled,1)=1', sql)
+            self.assertIn('LEFT JOIN user_detection_email_preferences', sql)
+            self.assertIn('COALESCE(p.single_email_enabled,0)=1', sql)
+            verified_recipient(17, is_batch=True)
+            self.assertIn('COALESCE(p.batch_email_enabled,1)=1', cursor.execute.call_args.args[0])
             cursor.fetchone.return_value = None
             self.assertIsNone(verified_recipient(17))
 

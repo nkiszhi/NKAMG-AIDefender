@@ -1,7 +1,6 @@
 export async function submitWithPreflight({ file, api, baseUrl, requestId, hashFile, signal, onPhase, onFileInfo, csrfToken, isCurrent = () => true }) {
-  if (!csrfToken) throw new Error('请先登录后再检测样本')
-  const endpoint = '/detect/account'
-  const authHeaders = { 'X-CSRF-Token': csrfToken }
+  const endpoint = csrfToken ? '/detect/account' : '/detect'
+  const authHeaders = csrfToken ? { 'X-CSRF-Token': csrfToken } : {}
   onPhase('preparing')
   const sha256 = await hashFile(file, { signal, onProgress: percent => onPhase('preparing', percent), onFileInfo })
   if (!isCurrent()) throw new Error('登录状态已变更，请重新选择文件')

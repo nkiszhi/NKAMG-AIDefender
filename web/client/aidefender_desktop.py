@@ -68,7 +68,7 @@ class UploadWindow:
         self.add_button(choices, '选择文件', self.choose_files)
         self.add_button(choices, '选择文件夹', self.choose_folder)
         ttk.Label(frame, textvariable=self.selection, wraplength=740).grid(row=5, column=0, columnspan=3, sticky='w', pady=12)
-        ttk.Label(frame, text='每文件最多50 MiB，每批最多100个。Key仅保存在本次运行内存中。').grid(row=6, column=0, columnspan=3, sticky='w')
+        ttk.Label(frame, text='每文件最多10 MiB，每批最多100个。Key仅保存在本次运行内存中。').grid(row=6, column=0, columnspan=3, sticky='w')
         actions = ttk.Frame(frame)
         actions.grid(row=7, column=0, columnspan=3, sticky='w', pady=14)
         self.add_button(actions, '开始上传', self.start_upload)

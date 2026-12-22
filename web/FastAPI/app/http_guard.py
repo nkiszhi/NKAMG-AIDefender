@@ -90,7 +90,7 @@ class PublicAPIGuard:
         path = scope.get('path', '').rstrip('/')
         api_upload = scope['method'] == 'POST' and path in ('/api/v1/detect', '/api/v2/detect')
         upload = is_browser_upload(scope) or api_upload
-        lookup = path.startswith('/samples/') or path in ('/sample-search', '/detect/preflight', '/detect/account/preflight')
+        lookup = path.startswith('/samples/') or path in ('/sample-search', '/detect/preflight', '/detect/account/preflight', '/dga/predict')
         group = 'upload' if upload else 'lookup' if lookup else 'read'
         peer = (scope.get('client') or ('unknown', 0))[0]
         now = time.monotonic()

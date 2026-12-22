@@ -1,5 +1,5 @@
 <template>
-  <main class="page-shell" :class="{ 'portal-mode': portalUser }">
+  <main class="page-shell" :class="{ 'portal-mode': portalUser, 'portal-light': portalUser && portalTheme === 'light' }">
     <section v-if="!portalUser" class="header">
       <div class="brand-lockup">
         <div class="brand-mark" aria-hidden="true"><img src="/nkamg-logo.png" alt="NKAMG-AIDefender" /></div>
@@ -36,6 +36,7 @@
         <img src="/nkamg-logo.png" alt="" /><span>NKAMG-AIDefender</span>
       </a>
       <div class="portal-topbar-actions">
+        <button class="portal-theme-toggle" type="button" :aria-pressed="portalTheme === 'light'" :aria-label="portalTheme === 'dark' ? '切换浅色主题' : '切换深色主题'" :title="portalTheme === 'dark' ? '切换浅色主题' : '切换深色主题'" @click="togglePortalTheme"><span aria-hidden="true">{{ portalTheme === 'dark' ? '☼' : '◐' }}</span></button>
         <button type="button" title="通知" aria-label="通知"><el-icon aria-hidden="true"><Bell /></el-icon></button>
         <button type="button" title="社区讨论" aria-label="社区讨论" @click="activePortalPage = 'community'"><el-icon aria-hidden="true"><ChatDotRound /></el-icon></button>
         <button type="button" title="API 使用说明" aria-label="API 使用说明" @click="activePortalPage = 'api-docs'"><el-icon aria-hidden="true"><Document /></el-icon></button>
@@ -211,8 +212,24 @@
     </section>
 
     <section v-if="portalUser && activePortalPage === 'home' && !portalAnalysisVisible" class="portal-search-dashboard">
-      <div class="portal-welcome"><span class="eyebrow">NKAMG · 南开大学反病毒实验室</span><h1>威胁情报搜索</h1><p>{{ portalRole === 'user' ? '查询样本、URL 和 SHA256，或选择文件进行检测。' : '文件、哈希、URL、IOC 与威胁情报，从一个入口开始。' }}</p></div>
-      <form class="portal-search-box" role="search" @submit.prevent="submitPortalSearch">
+      <div class="portal-search-intro">
+        <svg class="portal-wave" viewBox="0 0 640 140" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="signal" x2="100%" y2="0%">
+              <stop stop-color="#6b8fff" stop-opacity="0" />
+              <stop offset=".36" stop-color="#759aff" stop-opacity=".48" />
+              <stop offset=".68" stop-color="#53cdd1" stop-opacity=".38" />
+              <stop offset="1" stop-color="#637aff" stop-opacity="0" />
+            </linearGradient>
+          </defs>
+          <path v-for="i in 20" :key="i" :d="`M0 ${52+i*3} C150 ${145-i*6} 182 ${-45+i*6} 320 72 S490 ${-15+i*8} 640 60`"
+            fill="none" stroke="url(#signal)" stroke-width=".85" />
+        </svg>
+        <div class="portal-welcome"><span class="eyebrow">NKAMG · 南开大学反病毒实验室</span><h1>威胁情报搜索</h1><p>{{ portalRole === 'user' ? '查询样本、URL 和 SHA256，或选择文件进行检测。' : '搜索威胁线索，查看样本情报与联合检测结果。' }}</p></div>
+        <div class="portal-engine-status"><span :class="{ 'is-ready': modelService.ready }"><i></i>{{ checkingModels ? '正在检查模型服务' : serviceStatus(modelService) }}</span><small>33 个文件模型 · {{ urlDgaModelCount }} 个 URL 模型</small></div>
+      </div>
+      <form class="portal-search-box" :class="{ 'is-dragging': searchDragDepth > 0 }" role="search" @submit.prevent="submitPortalSearch"
+        @dragenter.prevent="searchDragDepth++" @dragover.prevent @dragleave.prevent="searchDragDepth = Math.max(0, searchDragDepth - 1)" @drop.prevent="dropSearchFiles">
         <el-icon><Search /></el-icon><input ref="portalSearchInput" v-model="portalSearchQuery" type="search" :placeholder="portalRole === 'user' ? '搜索样本、URL 或 SHA256' : '搜索 SHA256、文件名、URL、域名、IP、CVE、ATT&CK 或威胁线索'" aria-label="威胁搜索" @input="clearPortalSearchResult" />
         <button v-if="portalRole !== 'user'" class="portal-search-filters" type="button" aria-label="打开组合搜索条件" @click="searchBuilderOpen = !searchBuilderOpen">☷</button>
         <details v-if="portalCanBatch" ref="searchUploadMenu" class="portal-search-upload"
@@ -226,6 +243,7 @@
         <button v-else type="button" class="portal-file-search" @click="selectSearchFile">选择文件</button>
         <button type="submit" class="portal-submit-search" :disabled="portalSearchLoading">{{ portalDetectedQueryType.key === 'url' ? 'URL DGA 检测' : '搜索' }}</button>
       </form>
+      <p v-if="searchDragDepth > 0" class="portal-drop-hint" role="status">{{ portalCanBatch ? '松开以选择文件或文件夹' : '松开以检测单个文件' }}</p>
       <BatchDetection v-if="portalCanBatch" ref="searchBatchUpload" :key="portalSession.user.id" mode="upload"
         :api="apiService" :base-url="apiBaseUrl" :csrf-token="portalSession.csrf_token" :max-size="maxUploadSize"
         @open-batch="openBatchTasks" @single-file="uploadFile" />
@@ -235,17 +253,22 @@
       <div v-if="portalRole !== 'user' && searchBuilderOpen" class="portal-search-builder"><label>时间范围<select v-model="portalFilters.time"><option>任意时间</option><option>最近 7 天</option><option>最近 30 天</option><option>最近一年</option></select></label><label>威胁判定<select v-model="portalFilters.verdict"><option>全部判定</option><option>恶意</option><option>可疑</option><option>良性</option></select></label><label>数据类型<select v-model="portalFilters.source"><option>全部来源</option><option>样本报告</option><option>URL 情报</option><option>社区线索</option></select></label><button type="button" @click="submitPortalSearch">应用条件</button></div>
       <p v-if="portalSearchMessage" class="portal-search-message" role="status">{{ portalSearchMessage }}</p>
 
-      <div class="portal-dashboard-heading"><div><span class="eyebrow">{{ portalRole === 'user' ? 'YOUR WORKSPACE' : 'THREAT LANDSCAPE' }}</span><h2>{{ portalRole === 'user' ? '个人工作区' : '威胁态势概览' }}</h2></div><span class="portal-dashboard-date">{{ portalRoleLabel }} · 本地测试环境</span></div>
-      <div class="portal-overview-grid" :class="{ 'portal-overview-admin': portalRole === 'admin' }">
-        <article class="portal-overview-card"><span>恶意样本</span><strong>{{ stats.samples?.malicious_total != null ? formatNumber(stats.samples.malicious_total) : '—' }}</strong><small>{{ stats.samples?.malicious_total != null ? '样本库累计记录' : stats.reason }}</small></article>
-        <article class="portal-overview-card"><span>恶意域名情报</span><strong>{{ stats.domains?.total != null ? formatNumber(stats.domains.total) : '—' }}</strong><small>{{ stats.domains?.total != null ? '域名情报累计记录' : stats.reason }}</small></article>
-        <article class="portal-overview-card"><span>样本检测引擎</span><strong>33 <small>模型</small></strong><small>{{ checkingModels ? '正在核验服务状态' : serviceStatus(modelService) }}</small></article>
-        <article class="portal-overview-card">
-          <span>URL DGA 检测</span><strong>{{ urlDgaModelCount }} <small>模型</small></strong><small>分析域名的 DGA 特征</small>
-        </article>
-        <article v-if="portalRole === 'admin'" class="portal-overview-card"><span>平台管理</span><strong>账号与角色</strong><small>查看真实注册账号</small><button type="button" @click="activePortalPage = 'admin'">进入管理面板 →</button></article>
+      <div class="portal-metrics-strip" aria-label="情报库规模">
+        <article><span>恶意样本</span><strong>{{ stats.samples?.malicious_total != null ? formatNumber(stats.samples.malicious_total) : '—' }}</strong></article>
+        <article><span>白样本</span><strong>{{ stats.samples?.benign_total != null ? formatNumber(stats.samples.benign_total) : '—' }}</strong></article>
+        <article><span>域名情报</span><strong>{{ stats.domains?.total != null ? formatNumber(stats.domains.total) : '—' }}</strong></article>
       </div>
-      <div class="portal-home-columns"><article class="portal-home-panel"><div class="portal-panel-heading"><div><span class="eyebrow">PERSONAL TASKS</span><h3>查询与检测记录</h3></div><button type="button" @click="activePortalPage = 'tasks'">查看个人记录 →</button></div>
+      <section class="portal-home-insights" aria-label="情报趋势与分布">
+        <header class="portal-insights-heading">
+          <h2>情报动态</h2>
+          <div class="portal-insights-modes" role="group" aria-label="情报数据类型">
+            <button type="button" :aria-pressed="portalDataMode === 'samples'" @click="portalDataMode = 'samples'">样本情报</button>
+            <button type="button" :aria-pressed="portalDataMode === 'domains'" @click="portalDataMode = 'domains'">URL 情报</button>
+          </div>
+        </header>
+        <LibraryInsights :stats="stats" :mode="portalDataMode" :theme="portalTheme" embedded @refresh="loadStats" />
+      </section>
+      <div class="portal-home-columns"><article class="portal-home-panel"><div class="portal-panel-heading"><div><h3>最近查询与检测</h3></div><button type="button" @click="activePortalPage = 'tasks'">查看个人记录 →</button></div>
         <p v-if="portalTasksError || portalDetectionError" class="portal-auth-error" role="alert">{{ portalTasksError || portalDetectionError }}<button type="button" class="portal-account-button" @click="refreshHomeTasks">重试</button></p>
         <p v-if="portalTasksLoading || portalDetectionLoading" class="portal-task-empty" role="status">正在读取最近记录…</p>
         <div v-else-if="homeTaskRows.length" class="portal-home-task-list">
@@ -258,15 +281,20 @@
         <p v-else-if="!portalTasksError && !portalDetectionError" class="portal-task-empty">暂无记录，从上方开始一次查询或检测。</p>
       </article>
         <aside class="portal-home-panel portal-quick-panel">
-          <span class="eyebrow">QUICK ACCESS</span><h3>常用入口</h3>
+          <h3>常用入口</h3>
           <button type="button" @click="openPortalKeys"><el-icon aria-hidden="true"><Key /></el-icon><span><b>API Key 与用量</b><small>查看专属 Key 和当前接入状态</small></span><strong aria-hidden="true">›</strong></button>
           <button type="button" @click="activePortalPage = 'api-docs'"><el-icon aria-hidden="true"><Document /></el-icon><span><b>API 使用说明</b><small>接口用途、权限与请求示例</small></span><strong aria-hidden="true">›</strong></button>
           <button type="button" @click="activePortalPage = 'community'"><el-icon aria-hidden="true"><ChatDotRound /></el-icon><span><b>样本社区</b><small>讨论威胁线索与分析证据</small></span><strong aria-hidden="true">›</strong></button>
+          <button v-if="portalRole === 'admin'" type="button" @click="activePortalPage = 'admin'"><el-icon aria-hidden="true"><Setting /></el-icon><span><b>平台管理</b><small>管理账号、角色与平台权限</small></span><strong aria-hidden="true">›</strong></button>
         </aside></div>
+      <section v-if="portalRole === 'admin'" class="portal-admin-statistics" aria-label="管理员检测统计">
+        <h2 class="portal-analytics-title">检测统计</h2>
+        <DetectionStats ref="detectionStatsPanel" :api="apiService" :base-url="apiBaseUrl" :theme="portalTheme" />
+      </section>
       <AptSampleBrowser v-if="portalRole === 'advanced' && portalSession?.user.capabilities?.includes('download.sample')" @open-sample="openSampleReport($event)" />
     </section>
 
-    <section v-if="portalUser && activePortalPage === 'home' && portalAnalysisVisible" class="portal-analysis-page">
+    <section v-if="activePortalPage === 'home' && portalAnalysisVisible && (portalUser || portalUrlDetection)" class="portal-analysis-page">
       <div v-if="!uploadResult" class="portal-analysis-heading"><button class="back-button" type="button" @click="returnToWorkbench">返回工作台</button><h2>{{ portalUrlDetection ? 'URL DGA 检测' : portalSearchActive ? (portalRole === 'user' && portalDetectedQueryType.key === 'hash' ? '样本库查询' : '情报查询') : '样本检测' }}</h2></div>
       <div v-if="loading || portalSearchLoading || portalUrlDetection?.loading" class="portal-analysis-progress" role="status" aria-live="polite">
         <div class="portal-logo-scanner" aria-hidden="true"><img src="/nkamg-logo.png" alt="" /><span class="portal-logo-scan-line"></span></div>
@@ -276,14 +304,19 @@
       <article v-if="portalUrlDetection?.result" class="portal-query-result">
         <div class="portal-query-result-heading"><div><span class="eyebrow">DGA 综合判定</span><h2>{{ portalUrlDetection.result.hostname }}</h2></div><el-tag :type="urlVerdictTypes[portalUrlDetection.result.verdict]">{{ urlVerdictLabels[portalUrlDetection.result.verdict] }}</el-tag></div>
         <div class="portal-query-value"><span>检测输入</span><code>{{ portalUrlDetection.query }}</code></div>
+        <div class="url-verdict-summary" :class="portalUrlDetection.result.verdict === 1 ? 'is-danger' : portalUrlDetection.result.verdict === 2 ? 'is-warning' : 'is-safe'">
+          <div><span>URL 检测结论</span><strong>{{ urlVerdictLabels[portalUrlDetection.result.verdict] }}</strong></div>
+          <p>{{ portalUrlDetection.result.verdict === 1 ? '模型集合检测到明显的域名生成算法特征。' : portalUrlDetection.result.verdict === 2 ? '模型集合认为该域名存在可疑的 DGA 特征，建议结合样本和网络行为进一步核查。' : '模型集合未检测到明显的域名生成算法特征。' }}</p>
+        </div>
         <p class="portal-inline-note">检测依据为 URL 主机名的 DGA 特征。</p>
-        <el-table :data="portalUrlDetection.result.models" border stripe>
-          <el-table-column type="index" label="序号" width="70" />
-          <el-table-column prop="name" label="检测模型" min-width="150" />
-          <el-table-column prop="score" label="模型评分" min-width="110" />
-          <el-table-column prop="p_value" label="P 值" min-width="110" />
-          <el-table-column label="结果" min-width="100"><template #default="{ row }"><el-tag :type="urlVerdictTypes[row.verdict]">{{ urlVerdictLabels[row.verdict] || '未取得结果' }}</el-tag></template></el-table-column>
-        </el-table>
+        <div class="url-model-grid">
+          <article v-for="(row, index) in portalUrlDetection.result.models" :key="row.name || index" class="model-score-card" :class="{ 'is-high': modelScorePercent(row.score) >= 50 }" :style="modelScoreCardStyle(row.score)">
+            <div class="model-score-card-head"><span class="model-score-index">{{ String(index + 1).padStart(2, '0') }}</span><h3>{{ row.name || `URL 模型 ${index + 1}` }}</h3><el-tag size="small" :type="urlVerdictTypes[row.verdict]">{{ urlVerdictLabels[row.verdict] || '未取得结果' }}</el-tag></div>
+            <div class="model-score-line"><span>模型评分</span><strong :style="{ color: modelScoreColor(row.score) }">{{ formatModelScore(row.score) }}</strong></div>
+            <div class="model-score-track"><i :style="{ width: `${modelScorePercent(row.score)}%` }"></i></div>
+            <div class="model-score-meta"><span>置信度</span><span>P 值 {{ row.p_value ?? '—' }}</span></div>
+          </article>
+        </div>
       </article>
       <div v-if="detectionFailure" class="portal-analysis-error" role="alert"><h3>{{ detectionFailure.title || '本次检测未完成' }}</h3><p>{{ detectionFailure.detail }}</p></div>
       <p v-if="portalSearchMessage" class="portal-search-message" role="status">{{ portalSearchMessage }}</p>
@@ -413,7 +446,7 @@
       <nav class="workbench-tabs" aria-label="检测类型">
         <button id="tool-tab-file" class="workbench-tab" :class="{ 'is-active': activeToolTab === 'file' }" type="button" :aria-selected="activeToolTab === 'file'" @click="activeToolTab = 'file'">FILE</button>
         <button v-if="!portalUser" id="tool-tab-url" class="workbench-tab" :class="{ 'is-active': activeToolTab === 'url' }" type="button" :aria-selected="activeToolTab === 'url'" @click="activeToolTab = 'url'">URL</button>
-        <button v-if="!portalUser" id="tool-tab-search" class="workbench-tab" :class="{ 'is-active': activeToolTab === 'search' }" type="button" :aria-selected="activeToolTab === 'search'" @click="activeToolTab = 'search'">SEARCH</button>
+        <button v-if="!portalUser" id="tool-tab-search" class="workbench-tab" :class="{ 'is-active': activeToolTab === 'search' }" type="button" :aria-selected="activeToolTab === 'search'" @click="activeToolTab = 'search'">SHA256</button>
         <a class="workbench-tab github-shortcut" href="https://github.com/nkiszhi/NKAMG-AIDefender" target="_blank" rel="noopener noreferrer" aria-label="打开 NKAMG-AIDefender GitHub 代码仓库（新窗口）" title="GitHub 代码仓库">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 .9a11.1 11.1 0 0 0-3.51 21.63c.56.1.76-.24.76-.54v-2.08c-3.1.68-3.76-1.32-3.76-1.32-.5-1.3-1.24-1.65-1.24-1.65-1.01-.69.08-.68.08-.68 1.12.08 1.71 1.15 1.71 1.15 1 .1.98 2.02 3.32 1.47.1-.72.39-1.22.7-1.5-2.48-.28-5.1-1.24-5.1-5.5 0-1.22.44-2.21 1.15-2.99-.12-.28-.5-1.42.11-2.96 0 0 .94-.3 3.05 1.14a10.6 10.6 0 0 1 5.55 0c2.12-1.44 3.05-1.14 3.05-1.14.61 1.54.23 2.68.11 2.96.72.78 1.15 1.77 1.15 2.99 0 4.27-2.62 5.21-5.12 5.49.4.34.75 1.02.75 2.06v3.06c0 .3.2.65.77.54A11.1 11.1 0 0 0 12 .9Z"/></svg>
         </a>
@@ -462,12 +495,13 @@
 
     </section>
 
-    <section v-if="portalUser ? activePortalPage === 'home' && !portalAnalysisVisible : activeToolTab !== 'url'"
-      :class="{ 'portal-home-insights': portalUser }" :aria-label="portalRole === 'admin' ? '样本库与检测统计' : '样本库'">
+    <section v-if="!portalUser" aria-label="情报库统计">
       <component :is="portalUser ? 'div' : ElCollapse" v-model="modelsOpen" :class="portalUser ? 'portal-home-analytics' : 'models-collapse'">
-        <el-collapse-item v-if="!portalUser" name="modelCatalog">
+        <!-- The public SHA256 and URL lookup views go straight to library
+             intelligence. Keep the model catalogue on the public FILE view. -->
+        <el-collapse-item v-if="!portalUser && activeToolTab === 'file'" name="modelCatalog">
           <template #title>
-            <div class="collapse-title"><span class="collapse-title-mark">01</span><span>检测引擎 · 33 模型介绍</span><small>模型目录</small></div>
+            <div class="collapse-title"><span>检测引擎 · 33 模型介绍</span><small>模型目录</small></div>
           </template>
           <div class="section-intro">
             <div>
@@ -498,72 +532,18 @@
         </el-collapse-item>
         <component :is="portalUser ? 'section' : ElCollapseItem" :name="portalUser ? undefined : 'sampleLibrary'">
           <template v-if="!portalUser" #title>
-            <div class="collapse-title"><span class="collapse-title-mark">02</span><span>样本库</span><small>样本与域名统计</small></div>
+            <div class="collapse-title"><span>{{ activeToolTab === 'url' ? 'URL 情报' : '样本库' }}</span><small>{{ activeToolTab === 'url' ? '域名规模与来源分布' : '恶意样本与白样本统计' }}</small></div>
           </template>
-          <h2 v-if="portalUser" class="portal-analytics-title">情报趋势与样本分布</h2>
-          <div v-if="stats.available" class="stats-dashboard">
-            <div v-if="!portalUser" class="stats-kpis">
-              <div class="kpi-card kpi-danger"><span>恶意样本</span><strong>{{ formatNumber(stats.samples?.malicious_total) }}</strong><small>已收录样本</small></div>
-              <div class="kpi-card kpi-safe"><span>良性样本</span><strong>{{ formatNumber(stats.samples?.benign_total) }}</strong><small>对照样本</small></div>
-              <div class="kpi-card kpi-blue"><span>恶意域名</span><strong>{{ formatNumber(stats.domains?.total) }}</strong><small>情报记录</small></div>
-            </div>
-            <div class="charts-grid">
-              <article class="chart-card chart-wide">
-                <div class="chart-heading"><div><span class="eyebrow">TREND</span><h3>近 12 个月情报增长</h3></div><div class="chart-legend"><span><i class="legend-dot samples"></i>恶意样本</span><span><i class="legend-dot domains"></i>恶意域名</span></div></div>
-                <div v-if="monthlyChart.labels.length" class="line-chart-wrap">
-                  <svg class="line-chart" viewBox="0 0 720 280" role="img" aria-label="近十二个月情报增长折线图">
-                    <g class="chart-grid-lines"><line v-for="y in chartGridY" :key="y" x1="46" :y1="y" x2="700" :y2="y" /></g>
-                    <polyline class="chart-line chart-line-samples" :points="monthlyChart.samplePoints" />
-                    <polyline class="chart-line chart-line-domains" :points="monthlyChart.domainPoints" />
-                    <g v-for="point in monthlyChart.sampleDots" :key="`s-${point.x}`"><circle class="chart-dot chart-dot-samples" :cx="point.x" :cy="point.y" r="4" /><title>{{ point.label }}：{{ formatNumber(point.value) }}</title></g>
-                    <g v-for="point in monthlyChart.domainDots" :key="`d-${point.x}`"><circle class="chart-dot chart-dot-domains" :cx="point.x" :cy="point.y" r="4" /><title>{{ point.label }}：{{ formatNumber(point.value) }}</title></g>
-                    <text v-for="point in monthlyChart.sampleDots" :key="`l-${point.x}`" class="chart-axis-label" :x="point.x" y="266" text-anchor="middle">{{ point.label.slice(5) }}</text>
-                  </svg>
-                </div>
-                <div v-else class="chart-empty">暂无月度数据</div>
-              </article>
-              <article class="chart-card sample-mix-card">
-                <div class="chart-heading"><h3>样本库构成</h3></div>
-                <div class="sample-mix-body">
-                  <div class="sample-mix-total">
-                    <span>样本总量</span>
-                    <strong>{{ formatNumber(sampleTotal) }}</strong>
-                  </div>
-                  <div class="sample-mix-bar" aria-hidden="true">
-                    <span v-for="item in sampleMix" :key="item.kind" :class="item.kind" :style="{ width: `${item.percent}%` }"></span>
-                  </div>
-                  <dl class="sample-mix-breakdown">
-                    <div v-for="item in sampleMix" :key="item.kind">
-                      <dt><i class="legend-dot" :class="item.kind"></i>{{ item.label }}</dt>
-                      <dd><strong>{{ formatNumber(item.count) }}</strong><span v-if="sampleTotal">{{ sampleShareFormat.format(item.percent / 100) }}</span></dd>
-                    </div>
-                  </dl>
-                </div>
-              </article>
-            </div>
-            <div class="top-lists-grid">
-              <article v-for="field in sampleTopFields" :key="field.key" class="top-list-card"><div class="chart-heading"><div><span class="eyebrow">样本分类</span><h3>{{ field.label }}分布</h3></div></div><div v-if="stats.samples?.[field.key]?.length" class="bar-list"><div v-for="item in stats.samples[field.key].slice(0, 5)" :key="item.name" class="bar-row"><div><span>{{ item.name }}</span><b>{{ formatNumber(item.count) }}</b></div><i><em :style="{ width: `${topBarWidth(stats.samples[field.key], item.count)}%` }"></em></i></div></div><div v-else class="chart-empty compact">暂无数据</div></article>
-              <article v-for="field in domainTopFields" :key="`domain-${field.key}`" class="top-list-card"><div class="chart-heading"><div><span class="eyebrow">域名情报</span><h3>域名{{ field.label }}分布</h3></div></div><div v-if="stats.domains?.[field.key]?.length" class="bar-list"><div v-for="item in stats.domains[field.key].slice(0, 5)" :key="item.name" class="bar-row"><div><span>{{ item.name }}</span><b>{{ formatNumber(item.count) }}</b></div><i><em :style="{ width: `${topBarWidth(stats.domains[field.key], item.count)}%` }"></em></i></div></div><div v-else class="chart-empty compact">暂无数据</div></article>
-            </div>
-            <p class="muted-text stats-updated">数据更新时间：{{ stats.updated_at || '-' }}</p>
-          </div>
-          <div v-else class="insights-summary">
-            <p role="status">{{ stats.reason }}</p>
-            <button v-if="!statsLoading" type="button" class="portal-account-button" @click="loadStats">重试统计</button>
-          </div>
+          <LibraryInsights :stats="stats" :mode="activeToolTab === 'url' ? 'domains' : 'samples'" :theme="portalTheme" @refresh="loadStats" />
         </component>
-        <section v-if="portalUser && portalRole === 'admin'">
-          <h2 class="portal-analytics-title">检测统计</h2>
-          <DetectionStats ref="detectionStatsPanel" :api="apiService" :base-url="apiBaseUrl" />
-        </section>
       </component>
     </section>
 
-    <section v-if="uploadResult" v-show="portalUser ? activePortalPage === 'home' && !portalAnalysisDismissed && !portalSearchActive : true" ref="resultSection" class="results">
+    <section v-if="uploadResult" v-show="portalUser ? activePortalPage === 'home' && !portalAnalysisDismissed && !portalSearchActive : activeToolTab === (uploadResult.hash_search ? 'search' : 'file')" ref="resultSection" class="results" :class="{ 'portal-results': portalUser }">
       <div class="result-head">
         <div>
           <button class="back-button" type="button" @click="returnFromDetection">{{ reportBatchId ? '返回批次' : '返回工作台' }}</button>
-          <h2>检测报告如下</h2>
+          <span class="result-eyebrow">样本安全分析</span><h2>检测报告</h2>
           <div class="tags">
             <el-tag v-if="!uploadResult.hash_search || uploadResult.pe_info_source === 'local'" :type="uploadResult.is_pe ? 'success' : 'warning'">
               {{ uploadResult.is_pe ? 'PE结构：有效' : '检测失败：非 PE 文件' }}
@@ -585,15 +565,23 @@
       </div>
 
       <div v-if="isModelReport || storedReport" class="ensemble-verdict" :class="ensembleResult?.result === 'Malicious' ? 'is-malicious' : ensembleResult?.result === 'Benign' ? 'is-benign' : 'is-pending'" role="status">
+        <div class="ensemble-overview">
         <div class="ensemble-verdict-main">
           <span class="ensemble-verdict-title">{{ storedReport ? 'CoDefender库内结果' : 'CoDefender结果' }}</span>
           <strong>{{ storedReport ? (ensembleLabel || (ensembleResult ? '未取得有效CoDefender结果' : 'CoDefender结果尚未补充')) : detectionFailure ? '分析失败 · 未取得CoDefender结果' : uploadResult.partial ? '等待CoDefender结果' : (ensembleLabel || '未取得有效结果') }}</strong>
           <span v-if="!storedReport && !uploadResult.partial && ensembleLabel === 'Malicious'" class="ensemble-verdict-note">引擎未返回恶意等级</span>
         </div>
         <div v-if="ensembleResult?.source === 'models'" class="ensemble-verdict-metrics">
-          <span>返回有效评分 <b>{{ ensembleResult.ok_models }} / {{ ensembleResult.total_models }}</b></span>
-          <span v-if="ensembleResult.probability !== null && ensembleResult.probability !== undefined">联合评分 <b>{{ getProbabilityPercent(ensembleResult.probability) }}%</b></span>
-          <span v-if="ensembleResult.excluded_models">未取得有效结果 <b>{{ ensembleResult.excluded_models }}</b></span>
+          <span v-if="ensembleResult.probability != null">综合评分 <b>{{ getProbabilityPercent(ensembleResult.probability) }} 分</b></span>
+          <span>有效模型 <b>{{ ensembleResult.ok_models }}/{{ ensembleResult.total_models }}</b></span>
+        </div>
+        </div>
+        <div v-if="ensembleResult?.source === 'models' && groupedModelSummaries.length" class="ensemble-feature-summary" aria-label="各类型恶意判定数 / 有效模型数及得分">
+          <div v-for="group in groupedModelSummaries" :key="group.name" :class="{ 'is-high': group.percent >= 50 }" :title="group.name + ' · 恶意判定数 / 有效模型数'">
+            <span>{{ featureShortNames[group.name] || group.name }}</span>
+            <b>{{ group.malicious }}/{{ group.total }}</b>
+            <strong>{{ group.percent == null ? '—' : group.percent + ' 分' }}</strong>
+          </div>
         </div>
       </div>
 
@@ -647,9 +635,9 @@
       </div>
 
       <div v-show="showSection === 'modelDetection'" class="panel">
-        <div v-if="uploadResult.database_hit && !storedReport" class="database-hit">判断恶意。模型结果尚未补充。</div>
-        <div v-else-if="uploadResult.hash_search && !uploadResult.record_found && !storedReport" class="database-hit">SHA256查询未命中，不代表安全。</div>
-        <div v-else-if="uploadResult.hash_search && uploadResult.record_found && !storedReport" class="database-hit">已有记录，模型结果尚未补充。</div>
+        <div v-if="uploadResult.database_hit && !storedReport && !isModelReport" class="database-hit">判断恶意。模型结果尚未补充。</div>
+        <div v-else-if="uploadResult.hash_search && !uploadResult.record_found && !storedReport && !isModelReport" class="database-hit">SHA256查询未命中，不代表安全。</div>
+        <div v-else-if="uploadResult.hash_search && uploadResult.record_found && !storedReport && !isModelReport" class="database-hit">已有记录，模型结果尚未补充。</div>
         <div v-else-if="!storedReport && !uploadResult.is_pe" class="detection-warning">本文件不是 PE，未提交 33 模型检测。</div>
         <div v-else-if="ensembleResult?.source === 'signature'" class="database-hit">Malicious · 命中引擎签名库，已跳过 33 模型检测。</div>
         <div v-else-if="reportBatchId && !isModelReport" class="database-hit">本次任务仅保存了最终判定。逐模型结果不可用。</div>
@@ -662,28 +650,39 @@
           <el-tag v-if="incompleteCount" size="large" type="warning">未取得有效结果: {{ incompleteCount }}</el-tag>
         </div>
         <div v-if="storedReport && !modelRows.length" class="database-hit">逐模型结果尚未补充。</div>
-        <el-table v-if="!storedReport || modelRows.length" :data="modelRows" border stripe class="model-table">
-          <el-table-column type="index" label="序号" width="70" />
-          <el-table-column prop="model" label="检测模型" min-width="180" />
-          <el-table-column label="模型评分" min-width="180">
-            <template #default="{ row }">
-              <span v-if="row.probability === null || row.probability === undefined">—</span>
-              <el-progress v-else :percentage="getProbabilityPercent(row.probability)" :color="getProbabilityColor(row.probability)" />
-            </template>
-          </el-table-column>
-          <el-table-column label="结果" width="160">
-            <template #default="{ row }">
-              <el-tag :type="row.result === 'Malicious' ? 'danger' : row.result === 'Benign' ? 'success' : 'info'">
-                {{ ['Malicious', 'Benign'].includes(row.result) ? row.result : (row.result || '—') }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column prop="reason" label="说明" min-width="180">
-            <template #default="{ row }">{{ row.reason || '-' }}</template>
-          </el-table-column>
-        </el-table>
+        <div v-if="!storedReport || modelRows.length" class="model-results-view">
+          <div class="model-results-toolbar"><span>33 个模型结果</span><button type="button" class="model-group-toggle" :class="{ 'is-active': groupModelsByFeature }" @click="groupModelsByFeature = !groupModelsByFeature"><span aria-hidden="true">✦</span>{{ groupModelsByFeature ? '恢复默认排列' : '按特征类型分组' }}</button></div>
+          <div v-if="!groupModelsByFeature" class="model-score-grid">
+            <article v-for="(row, index) in modelRows" :key="row.model" class="model-score-card" :class="{ 'is-high': row.probability != null && modelScorePercent(row.probability) >= 50 }" :style="modelScoreCardStyle(row.probability)">
+              <div class="model-score-card-head"><span class="model-score-index">{{ String(index + 1).padStart(2, '0') }}</span><h3>{{ row.model }}</h3><el-tag size="small" :type="row.result === 'Malicious' ? 'danger' : row.result === 'Benign' ? 'success' : 'info'">{{ ['Malicious', 'Benign'].includes(row.result) ? row.result : (row.result || '—') }}</el-tag></div>
+              <div class="model-score-line"><span>模型评分</span><strong :style="row.probability == null ? {} : { color: modelScoreColor(row.probability) }">{{ row.probability == null ? '—' : formatModelScore(row.probability) }}</strong></div>
+              <div class="model-score-track"><i v-if="row.probability != null" :style="{ width: `${modelScorePercent(row.probability)}%`, backgroundColor: modelScoreColor(row.probability) }"></i></div>
+              <p v-if="row.reason" class="model-score-reason">{{ row.reason }}</p>
+            </article>
+          </div>
+          <TransitionGroup v-else name="model-group" tag="div" class="model-feature-groups">
+            <section v-for="group in groupedModelRows" :key="group.name" class="model-feature-group">
+              <header><div><span class="model-feature-kicker">FEATURE FAMILY</span><h3>{{ group.name }}</h3></div><b>{{ group.rows.length }}</b></header>
+              <div class="model-score-grid">
+                <article v-for="row in group.rows" :key="row.model" class="model-score-card" :class="{ 'is-high': row.probability != null && modelScorePercent(row.probability) >= 50 }" :style="modelScoreCardStyle(row.probability)">
+                  <div class="model-score-card-head"><span class="model-score-index">{{ String(modelRows.indexOf(row) + 1).padStart(2, '0') }}</span><h3>{{ row.model }}</h3><el-tag size="small" :type="row.result === 'Malicious' ? 'danger' : row.result === 'Benign' ? 'success' : 'info'">{{ ['Malicious', 'Benign'].includes(row.result) ? row.result : (row.result || '—') }}</el-tag></div>
+                  <div class="model-score-line"><span>模型评分</span><strong :style="row.probability == null ? {} : { color: modelScoreColor(row.probability) }">{{ row.probability == null ? '—' : formatModelScore(row.probability) }}</strong></div>
+                  <div class="model-score-track"><i v-if="row.probability != null" :style="{ width: `${modelScorePercent(row.probability)}%`, backgroundColor: modelScoreColor(row.probability) }"></i></div>
+                  <p v-if="row.reason" class="model-score-reason">{{ row.reason }}</p>
+                </article>
+              </div>
+            </section>
+          </TransitionGroup>
+        </div>
         </template>
-        <div v-if="uploadResult.is_pe && !isModelReport && !uploadResult.hash_search" class="database-hit">暂无模型结果</div>
+        <div v-if="uploadResult.is_pe && !isModelReport && !storedReport && !uploadResult.hash_search && !uploadResult.database_hit && !reportBatchId && ensembleResult?.source !== 'signature'" class="model-wait" :class="{ 'is-failed': detectionFailure }" role="status" aria-live="polite">
+          <span v-if="!detectionFailure && uploadResult.partial" class="model-wait-spinner" aria-hidden="true"></span>
+          <div>
+            <strong>{{ detectionFailure ? '检测未完成' : uploadResult.partial ? '正在准备模型检测结果' : '暂无模型结果' }}</strong>
+            <p v-if="detectionFailure">{{ detectionFailure.detail }}</p>
+            <p v-else-if="uploadResult.partial">{{ detectionMessage }}，模型结果返回后将逐步显示。</p>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -754,12 +753,20 @@
 
     <ApiReference v-if="activePortalPage === 'api-docs'" />
 
-    <div v-if="portalAuthMode" class="portal-modal-backdrop" @click.self="portalAuthMode = ''">
+    <div v-if="portalAuthMode" class="portal-modal-backdrop">
       <section class="portal-auth-modal" role="dialog" aria-modal="true" :aria-labelledby="'portal-auth-title'">
         <button class="portal-modal-close" type="button" aria-label="关闭" @click="portalAuthMode = ''">×</button>
         <div class="eyebrow">NKAMG · AIDefender</div>
-        <h2 id="portal-auth-title">{{ portalAuthMode === 'register' ? '创建账号' : '登录' }}</h2>
-        <p>{{ portalAuthMode === 'register' ? '使用邮箱注册，无需手机号。' : '登录以访问个人记录和 API Key。' }}</p>
+        <h2 id="portal-auth-title">{{ portalRegistrationComplete ? '注册成功' : portalAuthMode === 'register' ? '创建账号' : '登录' }}</h2>
+        <template v-if="portalRegistrationComplete">
+          <div class="portal-registration-success" role="status" aria-live="polite">
+            <strong>账号已创建</strong>
+            <p>请使用注册邮箱和设置的密码登录。</p>
+          </div>
+          <button class="portal-primary-button portal-auth-submit" type="button" @click="openPortalAuth('login')">前往登录</button>
+        </template>
+        <template v-else>
+        <p>{{ portalAuthMode === 'register' ? '使用邮箱注册。' : '登录以访问个人记录和 API Key。' }}</p>
         <label v-if="portalAuthMode === 'register'">用户名<input v-model="portalAuthForm.name" autocomplete="username" placeholder="设置显示名称" /></label>
         <label>邮箱<input v-model="portalAuthForm.email" type="email" autocomplete="email" placeholder="name@example.com" /></label>
         <label>密码<input v-model="portalAuthForm.password" type="password" :autocomplete="portalAuthMode === 'register' ? 'new-password' : 'current-password'" placeholder="输入密码" /></label>
@@ -768,6 +775,7 @@
         <p v-if="portalAuthNotice" role="status">{{ portalAuthNotice }}</p>
         <button class="portal-primary-button portal-auth-submit" type="button" :disabled="portalAuthBusy" @click="submitPortalAuth">{{ portalAuthBusy ? '处理中…' : portalAuthMode === 'register' ? '注册' : '登录' }}</button>
         <p class="portal-auth-footnote">{{ portalAuthMode === 'register' ? '邮箱验证后创建真实账号并自动分配专属 Key。密码须为12至128个字符。注册后可使用邮箱和密码登录。' : '使用注册邮箱和密码登录。' }}</p>
+        </template>
       </section>
     </div>
 
@@ -776,12 +784,12 @@
 
 <script setup>
 import axios from 'axios'
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElCollapse, ElCollapseItem, ElMessage } from 'element-plus'
 import { Bell, ChatDotRound, Document, Key, List, Search, Setting, UploadFilled } from '@element-plus/icons-vue'
 import { modelPapers } from './modelPapers'
 import { getClientId } from './clientIdentity'
-import DetectionStats from './DetectionStats.vue'
+import { readDroppedFiles } from './droppedFiles.js'
 import SampleReportStatus from './SampleReportStatus.vue'
 import SampleRelations from './SampleRelations.vue'
 import SampleCommunity from './SampleCommunity.vue'
@@ -799,8 +807,12 @@ import { mergeLocalFileInfo } from './localPeInfo.js'
 import { installSecureTransport } from './secureTransport.js'
 import { hasStoredModelReport, initialReportSection } from './storedModelReport.js'
 
+const DetectionStats = defineAsyncComponent(() => import('./DetectionStats.vue'))
+const LibraryInsights = defineAsyncComponent(() => import('./LibraryInsights.vue'))
+
 const detectionStatsPanel = ref(null)
 const activeToolTab = ref('file')
+const portalDataMode = ref('samples')
 const portalAdminEditing = ref(null)
 const activePortalPage = ref('home')
 const portalUser = ref(null)
@@ -1073,6 +1085,7 @@ watch(activePortalPage, page => {
 const searchBuilderOpen = ref(false)
 const portalFilters = ref({ time: '任意时间', verdict: '全部判定', source: '全部来源' })
 const portalAuthMode = ref('')
+const portalRegistrationComplete = ref(false)
 const portalAuthError = ref('')
 const portalAuthNotice = ref('')
 const portalAuthBusy = ref(false)
@@ -1205,6 +1218,7 @@ const sampleAttackSources = computed(() => {
 
 function openPortalAuth(mode) {
   portalAuthMode.value = mode
+  portalRegistrationComplete.value = false
   portalAuthError.value = ''
   portalAuthNotice.value = ''
 }
@@ -1218,7 +1232,18 @@ async function portalAuthRequest(path, body, { method = 'POST', signal } = {}) {
   })
   const result = await response.json().catch(() => ({}))
   if (!response.ok) {
-    const error = new Error(typeof result.detail === 'string' ? result.detail : '请求失败，请稍后重试。')
+    const fieldMessages = {
+      email: '请输入有效邮箱地址。',
+      display_name: '用户名须为 1 至 100 个字符。',
+      password: '密码须为 12 至 128 个字符。',
+      code: '请输入邮件中的 6 位数字验证码。',
+      challenge_id: '验证码状态无效，请重新获取。'
+    }
+    const invalidField = Array.isArray(result.detail) && path === '/auth/register'
+      ? result.detail.find(item => fieldMessages[item.loc?.[1]])?.loc?.[1]
+      : null
+    const error = new Error(typeof result.detail === 'string' ? result.detail :
+      fieldMessages[invalidField] || '请求失败，请检查填写的信息后重试。')
     error.status = response.status
     throw error
   }
@@ -1279,24 +1304,41 @@ async function submitPortalAuth() {
     portalAuthError.value = '请先为当前邮箱获取验证码。'
     return
   }
+  const name = portalAuthForm.value.name.trim()
+  if (!name || [...name].length > 100) {
+    portalAuthError.value = '用户名须为 1 至 100 个字符。'
+    return
+  }
+  const passwordLength = [...portalAuthForm.value.password].length
+  if (passwordLength < 12 || passwordLength > 128) {
+    portalAuthError.value = '密码须为 12 至 128 个字符。'
+    return
+  }
+  if (!/^[0-9]{6}$/.test(portalAuthForm.value.code)) {
+    portalAuthError.value = '请输入邮件中的 6 位数字验证码。'
+    return
+  }
   portalAuthBusy.value = true
   portalAuthError.value = ''
   portalAuthNotice.value = ''
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 30000)
   try {
-    const result = await portalAuthRequest('/auth/register', {
+    await portalAuthRequest('/auth/register', {
       email: portalAuthForm.value.email.trim(),
-      display_name: portalAuthForm.value.name,
+      display_name: name,
       password: portalAuthForm.value.password,
       code: portalAuthForm.value.code,
       challenge_id: portalChallenge.value.id
-    })
+    }, { signal: controller.signal })
     portalAuthForm.value.password = ''
     portalAuthForm.value.code = ''
     portalChallenge.value = null
-    portalAuthNotice.value = `注册成功，账号角色为${result.role === 'admin' ? '管理员' : '普通用户'}，专属 Key 已分配。请切换到登录并使用注册密码登录。`
+    portalRegistrationComplete.value = true
   } catch (error) {
-    portalAuthError.value = error.message || '注册失败，请稍后重试。'
+    portalAuthError.value = error.status ? error.message : '注册结果暂未确认，请先尝试登录或联系管理员核实。'
   } finally {
+    clearTimeout(timeout)
     portalAuthBusy.value = false
   }
 }
@@ -1642,7 +1684,19 @@ async function togglePortalOwnKey() {
 async function copyPortalOwnKey() {
   if (!portalOwnKeyPlaintext.value) return
   try {
-    await navigator.clipboard.writeText(portalOwnKeyPlaintext.value)
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(portalOwnKeyPlaintext.value)
+    } else {
+      const input = document.createElement('textarea')
+      input.value = portalOwnKeyPlaintext.value
+      document.body.appendChild(input)
+      try {
+        input.select()
+        if (!document.execCommand('copy')) throw new Error('copy failed')
+      } finally {
+        input.remove()
+      }
+    }
     if (portalOwnKeyPlaintext.value) portalOwnKeyNotice.value = 'Key 已复制。'
   } catch {
     portalOwnKeyError.value = '复制失败，请手动选择并复制 Key。'
@@ -1933,6 +1987,26 @@ async function focusPortalSearch() {
 
 const searchUploadMenu = ref(null)
 const searchBatchUpload = ref(null)
+const searchDragDepth = ref(0)
+const readingSearchDrop = ref(false)
+
+async function dropSearchFiles(event) {
+  searchDragDepth.value = 0
+  if (loading.value || readingSearchDrop.value) return
+  const session = portalSession.value
+  readingSearchDrop.value = true
+  try {
+    const { files, hasDirectory } = await readDroppedFiles(event.dataTransfer, {
+      allowDirectories: portalCanBatch.value, maxFiles: portalCanBatch.value ? 100 : 1
+    })
+    if (portalSession.value !== session) return
+    closeSearchUploadMenu()
+    if (portalCanBatch.value) searchBatchUpload.value?.acceptFiles(files, hasDirectory)
+    else void uploadFile(files[0])
+  } catch (error) {
+    ElMessage.warning(error.message || '无法读取拖入的文件，请重新选择。')
+  } finally { readingSearchDrop.value = false }
+}
 
 function closeSearchUploadMenu(restoreFocus = false) {
   const menu = searchUploadMenu.value
@@ -1966,6 +2040,11 @@ const apiService = axios.create({
 })
 
 const showSection = ref('fileInfo')
+const portalTheme = ref(localStorage.getItem('nkamg-portal-theme') === 'light' ? 'light' : 'dark')
+function togglePortalTheme() {
+  portalTheme.value = portalTheme.value === 'dark' ? 'light' : 'dark'
+  localStorage.setItem('nkamg-portal-theme', portalTheme.value)
+}
 const modelsOpen = ref(['modelCatalog', 'sampleLibrary'])
 const loading = ref(false)
 const maxUploadSize = ref(100 * 1024 * 1024)
@@ -2010,51 +2089,12 @@ const modelNames = ref([
   'MarkovCNN', 'EntropyMapCNN', 'HashEmbedNet', 'MetadataNet', 'ResourceNet'
 ])
 const modelDetails = ref(modelNames.value.map(name => ({ name, view: '多视角特征', features: '项目特征', source: 'CoDefenderC3 项目模型实现', role: '参与多模型恶意文件判定', optimization: '参见项目模型资料' })))
-const sampleTopFields = [
-  { key: 'category', label: '类别' }, { key: 'platform', label: '平台' },
-  { key: 'family', label: '家族' }, { key: 'filetype', label: '文件类型' }
-]
-const domainTopFields = [{ key: 'source', label: '来源' }, { key: 'category', label: '类别' }]
-const chartGridY = [52, 100, 148, 196, 244]
-
 const sectionOptions = [
   { label: '基础信息', value: 'fileInfo' },
   { label: '模型检测', value: 'modelDetection' }
 ]
 
 const peInfo = computed(() => uploadResult.value?.pe_info || {})
-
-const sampleTotal = computed(() => Number(stats.value.samples?.malicious_total || 0) + Number(stats.value.samples?.benign_total || 0))
-
-const sampleShareFormat = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2 })
-const sampleMix = computed(() => [
-  { kind: 'malicious', label: '恶意样本', count: Number(stats.value.samples?.malicious_total || 0) },
-  { kind: 'benign', label: '良性样本', count: Number(stats.value.samples?.benign_total || 0) }
-].map(item => ({ ...item, percent: sampleTotal.value ? item.count / sampleTotal.value * 100 : 0 })))
-
-const monthlyChart = computed(() => {
-  const sampleRows = stats.value.samples?.monthly || []
-  const domainRows = stats.value.domains?.monthly || []
-  const sampleMap = new Map(sampleRows.map(item => [item.name, Number(item.count || 0)]))
-  const domainMap = new Map(domainRows.map(item => [item.name, Number(item.count || 0)]))
-  const labels = [...new Set([...sampleMap.keys(), ...domainMap.keys()])].sort().slice(-12)
-  if (!labels.length) return { labels: [], samplePoints: '', domainPoints: '', sampleDots: [], domainDots: [] }
-  const sampleMax = Math.max(1, ...labels.map(label => sampleMap.get(label) || 0))
-  const domainMax = Math.max(1, ...labels.map(label => domainMap.get(label) || 0))
-  const x = index => labels.length === 1 ? 373 : 52 + (index * 642) / (labels.length - 1)
-  const dotsFor = (values, max) => values.map((value, index) => ({
-    x: x(index), y: 238 - (value / max) * 184, value, label: labels[index]
-  }))
-  const sampleDots = dotsFor(labels.map(label => sampleMap.get(label) || 0), sampleMax)
-  const domainDots = dotsFor(labels.map(label => domainMap.get(label) || 0), domainMax)
-  return {
-    labels,
-    sampleDots,
-    domainDots,
-    samplePoints: sampleDots.map(point => `${point.x},${point.y}`).join(' '),
-    domainPoints: domainDots.map(point => `${point.x},${point.y}`).join(' ')
-  }
-})
 
 const modelResults = computed(() => {
   const results = uploadResult.value?.exe_result || uploadResult.value?.results || {}
@@ -2079,6 +2119,31 @@ const modelRows = computed(() => Object.entries(modelResults.value).map(([model,
   result: data.result,
   reason: displayModelReason(data.reason)
 })))
+const groupModelsByFeature = ref(false)
+const modelFeatureOrder = ['Raw Byte', 'Byte Statistics', 'PE Structure', 'Imports', 'Strings', 'Opcode', 'Function Embedding', 'Control-Flow Graph', 'Image Features', 'Hash & Metadata']
+const modelFeatureMap = {
+  MalConv: 'Raw Byte', MalConv2: 'Raw Byte', ByteTransformer: 'Raw Byte',
+  SaxeBerlinDNN: 'Byte Statistics', EmberDNN: 'Byte Statistics', NatarajKNN: 'Byte Statistics',
+  DrebinSVM: 'PE Structure', DL4MD: 'PE Structure', PEMinerRF: 'PE Structure',
+  DrebinImport: 'Imports', ALOHANet: 'Imports', EmberGBDT_Import: 'Imports',
+  RaffFeatureNet: 'Strings', DrebinString: 'Strings',
+  OpcodeLSTM: 'Opcode', OpcodeTransformer: 'Opcode', OpcodeStatNet: 'Opcode',
+  AsmEmbedNet: 'Function Embedding',
+  MalGraph: 'Control-Flow Graph', CFGGAT: 'Control-Flow Graph', CFGGCN: 'Control-Flow Graph', CFGDGCNN: 'Control-Flow Graph', CallGraphGNN: 'Control-Flow Graph', GraphStatNet: 'Control-Flow Graph',
+  GrayscaleCNN: 'Image Features', InceptionV3: 'Image Features', IMCFN: 'Image Features', ColorCNN: 'Image Features', MarkovCNN: 'Image Features', EntropyMapCNN: 'Image Features',
+  HashEmbedNet: 'Hash & Metadata', MetadataNet: 'Hash & Metadata', ResourceNet: 'Hash & Metadata'
+}
+const groupedModelRows = computed(() => modelFeatureOrder.map(name => ({ name, rows: modelRows.value.filter(row => (modelFeatureMap[row.model] || 'Hash & Metadata') === name) })).filter(group => group.rows.length))
+const featureShortNames = {
+  'Raw Byte': 'Raw Byte', 'Byte Statistics': '字节统计', 'PE Structure': 'PE 结构',
+  Imports: '导入表', Strings: '字符串', Opcode: '操作码', 'Function Embedding': '函数嵌入',
+  'Control-Flow Graph': '控制流图', 'Image Features': '图像特征', 'Hash & Metadata': '哈希元数据'
+}
+const groupedModelSummaries = computed(() => groupedModelRows.value.map(group => {
+  const validRows = group.rows.filter(row => ['Malicious', 'Benign'].includes(row.result))
+  const malicious = validRows.filter(row => row.result === 'Malicious').length
+  return { name: group.name, total: validRows.length, malicious, percent: validRows.length ? Math.round((malicious / validRows.length) * 1000) / 10 : null }
+}))
 
 function displayModelReason(reason) {
   if (typeof reason === 'string' && reason.toLowerCase().includes('extraction process failed')) {
@@ -2379,14 +2444,18 @@ async function restoreDetectionTask() {
     const { data } = await apiService.post(`${apiBaseUrl.value}${detectionQueryPath(context)}`, { task_id: taskId }, { timeout: 10000 })
     if (!detectionContextIsCurrent(context)) return
     if (['failed', 'cancelled'].includes(data?.status)) {
-      showDetectionFailure(data)
+      clearSavedTask(context)
       loading.value = false
       return
     }
     if (data?.status === 'completed') {
       clearSavedTask(context)
       loading.value = false
-      setDetectionResult(data.result || {})
+      // A page refresh can restore a task after the server has already
+      // completed it. Keep the completed report visible instead of only
+      // clearing the local task marker and leaving the workbench blank.
+      const result = data.result || data.data?.result || data.report || data.data
+      if (result && typeof result === 'object') setDetectionResult(result)
       return
     }
   } catch (error) {
@@ -2502,11 +2571,6 @@ function showDetectionFailure(task) {
   ElMessage.error(detectionFailure.value.detail)
 }
 
-function topBarWidth(rows, count) {
-  const max = Math.max(1, ...(rows || []).map(item => Number(item.count || 0)))
-  return Math.max(4, Math.min(100, (Number(count || 0) / max) * 100))
-}
-
 function modelDescription(item) {
   const modelDescriptions = {
     MalConv: '直接读取文件字节序列，用较长的上下文寻找恶意代码、填充区和异常编码留下的整体模式。适合快速判断文件内容是否呈现已知恶意结构。',
@@ -2613,4 +2677,41 @@ function getProbabilityColor(probability) {
   if (percent >= 40) return '#b7791f'
   return '#2f855a'
 }
+
+function modelScorePercent(score) {
+  const value = Number(score)
+  if (!Number.isFinite(value)) return 0
+  return Math.max(0, Math.min(100, value <= 1 ? value * 100 : value))
+}
+
+function formatModelScore(score) {
+  const value = modelScorePercent(score)
+  return `${Math.round(value * 100) / 100}`
+}
+
+function modelScoreColor(score) {
+  const value = modelScorePercent(score)
+  if (value >= 50) return '#ef5660'
+  const hue = Math.round(145 - (value / 50) * 105)
+  return `hsl(${hue} 62% 46%)`
+}
+
+function modelCompletionStyle(result) {
+  const total = Number(result?.total_models) || 0
+  const ok = Math.max(0, Math.min(total, Number(result?.ok_models) || 0))
+  const percent = total ? (ok / total) * 100 : 0
+  return { '--completion-percent': `${percent}%` }
+}
+
+function modelScoreCardStyle(score) {
+  const value = modelScorePercent(score)
+  if (!Number.isFinite(Number(score))) return {}
+  if (value >= 50) {
+    // 所有 50 分以上使用同一档浅红色，100 分不再继续加深卡片背景。
+    return { backgroundColor: 'rgba(239, 86, 96, .075)', borderColor: 'rgba(224, 91, 101, .34)' }
+  }
+  // 低于 50 分的卡片跟随主题，黄色只用于分数和进度条。
+  return {}
+}
 </script>
+

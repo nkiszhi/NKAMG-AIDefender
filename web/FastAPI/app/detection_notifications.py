@@ -117,13 +117,14 @@ def notification_body(payload):
     return 'AIDefender 检测任务反馈', '\n'.join(lines)
 
 
-def verified_recipient(owner_user_id):
+def verified_recipient(owner_user_id, is_batch=False):
     database = PlatformDatabaseSettings.from_environment()
+    preference = 'COALESCE(p.batch_email_enabled,1)' if is_batch else 'COALESCE(p.single_email_enabled,0)'
     with database.connect() as connection, connection.cursor() as cursor:
-        cursor.execute('''SELECT u.email_normalized AS email FROM users u
-            LEFT JOIN user_notification_preferences p ON p.user_id=u.id
+        cursor.execute(f'''SELECT u.email_normalized AS email FROM users u
+            LEFT JOIN user_detection_email_preferences p ON p.user_id=u.id
             WHERE u.id=%s AND u.status='active' AND u.email_verified_at IS NOT NULL
-            AND COALESCE(p.detection_email_enabled,1)=1''', (owner_user_id,))
+            AND {preference}=1''', (owner_user_id,))
         account = cursor.fetchone()
     return account['email'] if account else None
 
@@ -167,11 +168,11 @@ class NotificationDelivery:
         if event is None:
             return False
         try:
-            recipient = self.recipient_lookup(event['owner_user_id'])
+            payload = json.loads(event['payload_json'])
+            recipient = self.recipient_lookup(event['owner_user_id'], is_batch='batch_id' in payload)
             if not recipient or '@' not in recipient or any(c in recipient for c in '\r\n'):
                 self.finish(event, 'skipped', 'RECIPIENT_UNAVAILABLE')
                 return True
-            payload = json.loads(event['payload_json'])
             subject, body = notification_body(payload)
             # No credentials, session tokens or unauthenticated result URLs in mail.
             settings = self.settings_loader()

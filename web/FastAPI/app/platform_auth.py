@@ -7,7 +7,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Annotated, Literal
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from .platform_registration import RegistrationService
@@ -47,8 +47,21 @@ class CommunityCommentRequest(BaseModel):
 
 
 class NotificationPreferencesRequest(BaseModel):
-    detection_email_enabled: bool = Field(strict=True)
+    single_email_enabled: bool | None = Field(default=None, strict=True)
+    batch_email_enabled: bool | None = Field(default=None, strict=True)
+    detection_email_enabled: bool | None = Field(default=None, strict=True)
     model_config = {"extra": "forbid"}
+
+    @model_validator(mode='after')
+    def validate_switches(self):
+        if self.detection_email_enabled is not None:
+            if self.single_email_enabled is not None or self.batch_email_enabled is not None:
+                raise ValueError('请选择独立通知设置或兼容设置')
+            self.single_email_enabled = self.detection_email_enabled
+            self.batch_email_enabled = self.detection_email_enabled
+        if self.single_email_enabled is None or self.batch_email_enabled is None:
+            raise ValueError('请同时提供单样本和批量通知设置')
+        return self
 
 
 class AiMessage(BaseModel):
@@ -191,10 +204,14 @@ def notification_preferences(request: Request, response: Response):
         registration = service()
         identity = SessionService(registration).identity(request.cookies.get(COOKIE_NAME))
         with registration.database.connect() as connection, connection.cursor() as cursor:
-            cursor.execute("SELECT detection_email_enabled FROM user_notification_preferences WHERE user_id=%s",
+            cursor.execute("SELECT single_email_enabled,batch_email_enabled "
+                           "FROM user_detection_email_preferences WHERE user_id=%s",
                            (identity["user"]["id"],))
             preference = cursor.fetchone()
-        return {"detection_email_enabled": bool(preference["detection_email_enabled"]) if preference else True}
+        single = bool(preference['single_email_enabled']) if preference else False
+        batch = bool(preference['batch_email_enabled']) if preference else True
+        return {'single_email_enabled': single, 'batch_email_enabled': batch,
+                'detection_email_enabled': single or batch}
     except HTTPException:
         raise
     except Exception:
@@ -210,12 +227,15 @@ def update_notification_preferences(body: NotificationPreferencesRequest, reques
         identity = SessionService(registration).require_csrf(
             request.cookies.get(COOKIE_NAME), request.headers.get("x-csrf-token"))
         with registration.database.connect() as connection, connection.cursor() as cursor:
-            cursor.execute("INSERT INTO user_notification_preferences (user_id,detection_email_enabled) "
-                           "VALUES (%s,%s) ON DUPLICATE KEY UPDATE "
-                           "detection_email_enabled=%s,updated_at=UTC_TIMESTAMP(6)",
-                           (identity["user"]["id"], body.detection_email_enabled, body.detection_email_enabled))
+            cursor.execute("INSERT INTO user_detection_email_preferences "
+                           "(user_id,single_email_enabled,batch_email_enabled) "
+                           "VALUES (%s,%s,%s) ON DUPLICATE KEY UPDATE "
+                           "single_email_enabled=%s,batch_email_enabled=%s,updated_at=UTC_TIMESTAMP(6)",
+                           (identity["user"]["id"], body.single_email_enabled, body.batch_email_enabled,
+                            body.single_email_enabled, body.batch_email_enabled))
             connection.commit()
-        return {"detection_email_enabled": body.detection_email_enabled}
+        return {'single_email_enabled': body.single_email_enabled, 'batch_email_enabled': body.batch_email_enabled,
+                'detection_email_enabled': body.single_email_enabled or body.batch_email_enabled}
     except HTTPException:
         raise
     except Exception:

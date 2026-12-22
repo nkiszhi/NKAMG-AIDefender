@@ -65,9 +65,6 @@ class ProtectedRouteTests(unittest.IsolatedAsyncioTestCase):
         for method, path, body in [
             ('GET', f'/samples/{SHA}', None),
             ('GET', f'/sample-search?value={SHA}', None),
-            ('POST', '/sample-search', {'value': SHA}),
-            ('POST', '/dga/predict', {'input': 'example.com'}),
-            ('POST', '/detect/preflight', {'sha256': SHA, 'filename': 'a.exe', 'file_size': 1}),
             ('POST', '/detect/account/tasks/query', {'task_id': TASK}),
         ]:
             response = await self.client.request(method, path, json=body, headers=headers)
@@ -76,13 +73,28 @@ class ProtectedRouteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_upload_auth_runs_before_multipart_parser(self):
         with patch.object(main, 'single_file_form') as form, patch.object(main, 'save_upload') as save:
-            for path in ['/detect', '/detect/account', '/api/v1/detect', '/api/v2/detect']:
+            for path in ['/detect/account', '/api/v2/detect']:
                 response = await self.client.post(path, content=b'invalid multipart', headers={
                     'Content-Type': 'multipart/form-data; boundary=broken',
                     'X-Detection-ID': TASK, 'X-Expected-SHA256': SHA})
                 self.assertEqual(response.status_code, 401, path)
             form.assert_not_called()
             save.assert_not_called()
+
+    async def test_guest_queries_and_explicit_invalid_credentials(self):
+        response = await self.client.post('/sample-search', json={'value': SHA})
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('private', response.text)
+        response = await self.client.post('/sample-search', json={'value': SHA}, headers={'Authorization': 'Bearer invalid'})
+        self.assertEqual(response.status_code, 401)
+        with patch.object(main, '_dga_predict', AsyncMock(return_value={'verdict': 'Benign'})) as proxy:
+            response = await self.client.post('/dga/predict', json={'input': 'example.com'})
+            self.assertEqual(response.status_code, 200)
+            proxy.assert_awaited_once()
+        response = await self.client.post('/detect/preflight', json={'sha256': SHA, 'filename': 'a.exe', 'file_size': 1},
+                                          headers={'X-Detection-ID': TASK})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()['upload_required'])
 
     async def test_session_csrf_origin_and_capability(self):
         self.client.cookies.set(main.COOKIE_NAME, 'owner')
@@ -124,7 +136,7 @@ class ProtectedRouteTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.get(f'/samples/{SHA}', headers={'Authorization': authorization})
             self.assertEqual(response.status_code, status)
         # A query-only key cannot use detection, even with forged role headers.
-        response = await self.client.post('/api/v1/detect', headers={
+        response = await self.client.post('/api/v2/detect', headers={
             'Authorization': 'Bearer valid', 'X-Role': 'admin'})
         self.assertEqual(response.status_code, 403)
         self.key_identity['policy']['enabled'] = False
@@ -144,9 +156,8 @@ class ProtectedRouteTests(unittest.IsolatedAsyncioTestCase):
         self.key_identity['user_id'] = 18
         self.key_identity['policy']['minute_limit'] = 0
         response = await self.client.get(f'/api/v1/detect/tasks/{TASK}?wait_seconds=0', headers=headers)
-        self.assertEqual(response.status_code, 202)
-        self.assertEqual(response.json()['result_url'], f'/api/v1/detect/tasks/{TASK}')
-        for _ in range(59):
+        self.assertEqual(response.status_code, 404)
+        for _ in range(60):
             self.store.limit_api_poll(18)
         self.assertEqual((await self.client.post('/api/v2/detect/tasks/query',
             json={'task_id': TASK}, headers=headers)).status_code, 429)

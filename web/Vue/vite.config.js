@@ -8,7 +8,24 @@ import { configureUploadProxy } from './uploadProxy.js'
 import { authApiUrl, authorizeRequest, isBasicShaQuery, basicSampleFields, protectPlatformStats } from './platformAccess.js'
 
 const traceSearchIndex = 'trace-samples-bench'
-const traceSearchUrl = `http://127.0.0.1:19220/${traceSearchIndex}/_search`
+const traceSearchUrl = process.env.TRACE_SEARCH_URL || `http://127.0.0.1:19220/${traceSearchIndex}/_search`
+const traceSearchUsername = process.env.TRACE_SEARCH_USERNAME || ''
+const traceSearchPassword = process.env.TRACE_SEARCH_PASSWORD || ''
+if (Boolean(traceSearchUsername) !== Boolean(traceSearchPassword)) {
+  throw new Error('TRACE_SEARCH_USERNAME and TRACE_SEARCH_PASSWORD must be configured together')
+}
+if (traceSearchUsername && new URL(traceSearchUrl).protocol !== 'https:') {
+  throw new Error('Authenticated report search requires HTTPS')
+}
+const traceSearchAuthorization = traceSearchUsername
+  ? `Basic ${Buffer.from(`${traceSearchUsername}:${traceSearchPassword}`).toString('base64')}`
+  : ''
+
+function fetchTraceSearch(url, options) {
+  const headers = { ...options.headers }
+  if (traceSearchAuthorization) headers.Authorization = traceSearchAuthorization
+  return fetch(url, { ...options, headers, redirect: 'error' })
+}
 const traceArchiveRoot = process.env.TRACE_REPORT_ARCHIVE_ROOT || 'H:\\sample_trace\\reports\\run-20261204-01\\archives'
 const lanPreviewCidr = process.env.AIDEFENDER_LAN_PREVIEW_CIDR
 const lanPreviewCidrs = lanPreviewCidr ? lanPreviewCidr.split(',') : []
@@ -38,7 +55,8 @@ const traceReports = createTraceReportRepository({
   manifestPath: process.env.TRACE_REPORT_MANIFEST || 'H:/sample_trace/reports/run-20261204-01/import_manifest.jsonl',
   reportsRoot: process.env.TRACE_REPORT_JSON_ROOT || 'H:/sample_trace/benchmarks/opensearch_20261207/reports',
   searchUrl: traceSearchUrl,
-  readArchive: readJsonReport
+  readArchive: readJsonReport,
+  fetchImpl: fetchTraceSearch
 })
 
 function canAccessLocalData(request) {
@@ -82,7 +100,7 @@ async function searchTraceIndex(request, response) {
   if (!await authorizeRequest(request, response, basicQuery ? 'query.sha256' : 'trace.public')) return
 
   try {
-    const upstream = await fetch(traceSearchUrl, {
+    const upstream = await fetchTraceSearch(traceSearchUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -208,7 +226,8 @@ function readJsonReport(sha, report) {
   ].join('\n')
 
   return new Promise(resolve => {
-    const child = spawn('python', [
+    const python = process.env.TRACE_REPORT_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
+    const child = spawn(python, [
       '-c', extractor,
       join(traceArchiveRoot, archiveName), member, report.report_file_sha256
     ], { windowsHide: true })
@@ -308,12 +327,14 @@ const proxy = {
   '/auth': {
     target: authApiUrl,
     changeOrigin: true,
+    xfwd: process.env.AIDEFENDER_TRUSTED_PROXY === 'true',
     timeout: 130000,
     proxyTimeout: 130000
   },
   '/api-backend': {
-    target: 'http://127.0.0.1:5006',
+    target: process.env.AIDEFENDER_API_URL || 'http://127.0.0.1:5006',
     changeOrigin: true,
+    xfwd: process.env.AIDEFENDER_TRUSTED_PROXY === 'true',
     timeout: 660000,
     proxyTimeout: 660000,
     configure: configureUploadProxy,
