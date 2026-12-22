@@ -1,0 +1,156 @@
+{
+  "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "refresh_interval": "1s"
+  },
+  "mappings": {
+    "properties": {
+      "sha256": {
+        "type": "keyword"
+      },
+      "names": {
+        "type": "text",
+        "fields": {
+          "keyword": {
+            "type": "keyword",
+            "ignore_above": 512
+          }
+        }
+      },
+      "hashes": {
+        "properties": {
+          "sha256": {
+            "type": "keyword"
+          },
+          "md5": {
+            "type": "keyword"
+          },
+          "sha1": {
+            "type": "keyword"
+          },
+          "imphash": {
+            "type": "keyword"
+          },
+          "ssdeep": {
+            "type": "keyword"
+          },
+          "tlsh": {
+            "type": "keyword"
+          }
+        }
+      },
+      "file_type": {
+        "type": "keyword"
+      },
+      "file_size": {
+        "type": "long"
+      },
+      "first_submission": {
+        "type": "date"
+      },
+      "vt_stats": {
+        "properties": {
+          "malicious": {
+            "type": "integer"
+          },
+          "suspicious": {
+            "type": "integer"
+          },
+          "undetected": {
+            "type": "integer"
+          },
+          "harmless": {
+            "type": "integer"
+          },
+          "timeout": {
+            "type": "integer"
+          }
+        }
+      },
+      "threat_label": {
+        "type": "text",
+        "fields": {
+          "keyword": {
+            "type": "keyword",
+            "ignore_above": 512
+          }
+        }
+      },
+      "tags": {
+        "type": "keyword",
+        "ignore_above": 512
+      },
+      "iocs": {
+        "type": "nested",
+        "properties": {
+          "type": {
+            "type": "keyword"
+          },
+          "value": {
+            "type": "keyword",
+            "ignore_above": 1024
+          }
+        }
+      },
+      "attack": {
+        "type": "nested",
+        "properties": {
+          "id": {
+            "type": "keyword"
+          },
+          "name": {
+            "type": "text"
+          },
+          "tactic": {
+            "type": "keyword"
+          }
+        }
+      },
+      "behavior": {
+        "properties": {
+          "commands": {
+            "type": "text"
+          },
+          "process_names": {
+            "type": "text"
+          },
+          "file_paths": {
+            "type": "text"
+          },
+          "registry_keys": {
+            "type": "text"
+          },
+          "domains": {
+            "type": "keyword"
+          },
+          "ips": {
+            "type": "ip"
+          },
+          "signatures": {
+            "type": "text"
+          },
+          "useful_event_count": {
+            "type": "integer"
+          }
+        }
+      },
+      "report_flags": {
+        "properties": {
+          "file": {
+            "type": "boolean"
+          },
+          "behavior": {
+            "type": "boolean"
+          },
+          "mitre": {
+            "type": "boolean"
+          }
+        }
+      },
+      "indexed_at": {
+        "type": "date"
+      }
+    }
+  }
+}

@@ -117,8 +117,11 @@ class ReportEvidenceService:
         return await asyncio.wait_for(asyncio.to_thread(self._collect, sha256, token), timeout=10)
 
     def _get(self, path, token):
+        port = int(os.environ.get("AIDEFENDER_REPORT_GATEWAY_PORT", "9528"))
+        if not 1 <= port <= 65535:
+            raise ValueError("Invalid report gateway port")
         request = urllib.request.Request(
-            "http://127.0.0.1:9528/local-api/trace-samples/" + path,
+            f"http://127.0.0.1:{port}/local-api/trace-samples/" + path,
             headers={"Cookie": "aidefender_session=" + urllib.parse.quote(token or "", safe=""),
                      "Accept": "application/json"})
         opener = urllib.request.build_opener(_RejectRedirects(), urllib.request.ProxyHandler({}))

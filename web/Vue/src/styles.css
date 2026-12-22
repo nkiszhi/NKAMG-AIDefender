@@ -284,7 +284,11 @@ button, input { font: inherit; }
 .results { scroll-margin-top: 18px; margin-top: 20px; padding: 23px; }
 .result-head { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 20px; padding-bottom: 17px; border-bottom: 1px solid rgba(69, 86, 127, .5); }
 .result-head h2 { margin: 0 0 9px; color: #f0f3ff; font-size: 20px; font-weight: 650; }
-.back-button { margin-bottom: 9px; padding: 0; border: 0; color: #8ba7ed; background: transparent; cursor: pointer; font-size: 11px; }
+.back-button { display: inline-flex; align-items: center; min-height: 40px; margin-bottom: 16px; padding: 9px 16px; border: 1px solid #536f9f; border-radius: 8px; color: #d7e5ff; background: #263b5d; cursor: pointer; font: inherit; font-size: 14px; font-weight: 600; }
+.back-button:hover { border-color: #87a9e5; background: #314b73; }
+.back-button:focus-visible { outline: 2px solid #9bbcff; outline-offset: 3px; }
+.portal-search-box.is-dragging { border-color: #93b8ff; box-shadow: 0 0 0 3px rgba(116,161,248,.22); background: #203453; }
+.portal-drop-hint { margin: 9px 0; color: #bbd1fb; font-size: 13px; }
 .back-button::before { content: "←"; margin-right: 5px; }
 .tags, .summary-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .el-tag { border-radius: 6px; }
@@ -322,6 +326,13 @@ button, input { font: inherit; }
 .database-hit span { color: #a8a9bd; font-size: 11px; }
 .database-hit.hash-result-suspicious { border-color: rgba(239, 180, 83, .4); color: #f1cc87; background: rgba(113, 80, 32, .15); }
 .database-hit.hash-result-benign { border-color: rgba(67, 214, 176, .4); color: #65dfbd; background: rgba(35, 111, 92, .15); }
+.model-wait { display: flex; align-items: center; gap: 16px; padding: 24px; border: 1px solid rgba(126, 159, 239, .25); border-radius: 12px; background: rgba(88, 119, 191, .09); color: #e4ebff; }
+.model-wait strong { font-size: 15px; }
+.model-wait p { margin: 7px 0 0; color: #a7b6d5; font-size: 13px; line-height: 1.6; }
+.model-wait.is-failed { border-color: rgba(239, 100, 115, .4); background: rgba(134, 42, 63, .15); }
+.model-wait-spinner { width: 26px; height: 26px; flex: 0 0 26px; border: 3px solid rgba(143, 174, 255, .25); border-top-color: #8faeff; border-radius: 50%; animation: model-wait-spin 1s linear infinite; }
+@keyframes model-wait-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .model-wait-spinner { animation: none; } }
 .valid-text { color: var(--green); font-weight: 600; }
 .error-text { color: var(--red); font-weight: 600; }
 
@@ -372,6 +383,7 @@ button, input { font: inherit; }
   .collapse-title { gap: 9px; font-size: 12px; }
   .collapse-title small { margin-left: auto; font-size: 9px; }
 }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
 }
@@ -455,7 +467,7 @@ button, input { font: inherit; }
 /* Signed-in threat workspace: unified search, hover navigation and role-specific tools. */
 #app:has(.page-shell.portal-mode) { zoom: 1; }
 .page-shell.portal-mode { width: calc(100% - 66px); max-width: none; min-height: 100vh; margin: 0 0 0 66px; padding: 94px clamp(24px, 4vw, 62px) 42px; }
-.portal-topbar { position: fixed; z-index: 15; top: 0; right: 0; left: 0; display: flex; align-items: center; justify-content: space-between; gap: 18px; height: 68px; padding: 0 20px 0 16px; border-bottom: 1px solid rgba(110, 130, 171, .22); background: #1b2439; box-shadow: 0 4px 18px rgba(4, 8, 18, .18); }
+.portal-topbar { position: fixed; z-index: 15; top: 0; right: 0; left: 0; display: flex; align-items: center; justify-content: space-between; gap: 18px; height: 68px; padding: 0 20px 0 16px; border-bottom: 1px solid rgba(110, 130, 171, .22); background: #11192a; box-shadow: none; }
 .portal-topbar-brand { display: flex; align-items: center; gap: 10px; width: 225px; flex: 0 0 225px; color: #e9efff; font-size: 14px; font-weight: 680; text-decoration: none; }
 .portal-topbar-brand img { width: 35px; height: 35px; object-fit: contain; }
 .portal-topbar-actions { position: relative; display: flex; align-items: center; gap: 5px; }
@@ -463,7 +475,7 @@ button, input { font: inherit; }
 .portal-topbar-actions > button:hover { color: #f3f6ff; background: rgba(122, 150, 209, .13); }
 .portal-topbar-actions > .portal-topbar-user { display: inline-flex; gap: 8px; width: auto; margin-left: 3px; padding: 0 4px 0 10px; border-left: 1px solid rgba(112, 135, 183, .34); font-size: 11px; white-space: nowrap; }
 .portal-topbar-user span { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; color: #f3f6ff; background: #536da9; }
-.portal-sidebar { position: fixed; z-index: 16; top: 68px; bottom: 0; left: 0; display: flex; width: 66px; flex-direction: column; overflow: hidden; padding: 14px 8px 12px; border-right: 1px solid rgba(110, 130, 171, .2); background: #182137; transition: width .19s ease, box-shadow .19s ease; }
+.portal-sidebar { position: fixed; z-index: 16; top: 68px; bottom: 0; left: 0; display: flex; width: 66px; flex-direction: column; overflow: hidden; padding: 14px 8px 12px; border-right: 1px solid rgba(110, 130, 171, .2); background: #11192a; transition: width .19s ease, box-shadow .19s ease; }
 .portal-sidebar.expanded { width: 238px; box-shadow: 16px 0 35px rgba(3, 7, 18, .27); }
 .portal-sidebar-role { display: flex; align-items: center; gap: 11px; min-height: 46px; padding: 0 6px 13px; border-bottom: 1px solid rgba(110, 130, 171, .2); color: #aab8d2; font-size: 11px; white-space: nowrap; }
 .portal-sidebar-role span { display: grid; place-items: center; width: 34px; height: 34px; flex: 0 0 34px; border: 1px solid rgba(125, 157, 226, .36); border-radius: 10px; color: #bdcafa; background: rgba(91, 120, 190, .16); }
@@ -479,7 +491,7 @@ button, input { font: inherit; }
 .portal-sidebar-group span, .portal-sidebar-bottom span { overflow: hidden; opacity: 0; font-size: 11px; transition: opacity .12s ease; }
 .portal-sidebar-bottom { margin-top: auto; padding-top: 10px; border-top: 1px solid rgba(110, 130, 171, .2); }
 .portal-search-dashboard { max-width: 1430px; margin: 0 auto; padding: 26px 0 30px; }
-.portal-home-insights { max-width: 1430px; margin: 0 auto 30px; }
+.portal-home-insights { max-width: 1430px; margin: 24px auto 34px; }
 .portal-home-analytics { display: grid; gap: 24px; }
 .portal-analytics-title { margin: 0 0 12px; color: #e8eefc; font-size: 17px; font-weight: 600; }
 .insights-summary {
@@ -496,10 +508,10 @@ button, input { font: inherit; }
   color: #aebbd3;
 }
 .insights-summary p { margin: 0; }
-.portal-welcome { margin: 8px 0 21px; text-align: center; }
-.portal-welcome h1 { margin: 8px 0 7px; color: #f0f3ff; font-size: clamp(24px, 2.6vw, 35px); font-weight: 570; letter-spacing: -.035em; }
+.portal-welcome { margin: 0; text-align: left; }
+.portal-welcome h1 { margin: 12px 0 12px; color: #f0f3ff; font-size: clamp(30px, 3vw, 42px); font-weight: 570; letter-spacing: -.035em; }
 .portal-welcome p { margin: 0; color: #98a8c4; font-size: 12px; }
-.portal-search-box { display: flex; align-items: center; gap: 9px; width: min(100%, 1040px); min-height: 60px; margin: 0 auto; padding: 6px 7px 6px 17px; border: 1px solid rgba(124, 155, 224, .69); border-radius: 11px; color: #94a8d4; background: rgba(16, 25, 43, .96); box-shadow: 0 0 0 4px rgba(98, 131, 199, .07), 0 14px 34px rgba(3, 8, 20, .18); }
+.portal-search-box { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 68px; margin: 0 auto; padding: 6px 7px 6px 17px; border: 1px solid rgba(124, 155, 224, .69); border-radius: 12px; color: #94a8d4; background: #18223a; box-shadow: 0 8px 30px #080e1b30; }
 .portal-search-box > .el-icon { flex: 0 0 auto; font-size: 19px; }
 .portal-search-box input { min-width: 80px; height: 43px; flex: 1; border: 0; outline: 0; color: #e4eafa; background: transparent; font-size: 13px; }
 .portal-search-box input::placeholder { color: #7e8ead; }
@@ -1205,10 +1217,804 @@ button, input { font: inherit; }
   .apt-sample-row { grid-template-columns: minmax(0, 1fr) 46px; gap: 6px; }
 }
 
-.model-wait { display: flex; align-items: center; gap: 16px; padding: 24px; border: 1px solid rgba(126, 159, 239, .25); border-radius: 12px; background: rgba(88, 119, 191, .09); color: #e4ebff; }
-.model-wait strong { font-size: 15px; }
-.model-wait p { margin: 7px 0 0; color: #a7b6d5; font-size: 13px; line-height: 1.6; }
-.model-wait.is-failed { border-color: rgba(239, 100, 115, .4); background: rgba(134, 42, 63, .15); }
-.model-wait-spinner { width: 26px; height: 26px; flex: 0 0 26px; border: 3px solid rgba(143, 174, 255, .25); border-top-color: #8faeff; border-radius: 50%; animation: model-wait-spin 1s linear infinite; }
-@keyframes model-wait-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .model-wait-spinner { animation: none; } }
+/* Signed-in workspace uses open sections, a data strip and an emphasis on search. */
+.portal-wave { position: absolute; width: 58%; height: 125%; left: 23%; top: -12%; pointer-events: none; }
+.portal-welcome, .portal-engine-status { position: relative; }
+@media (max-width: 1000px) {
+  .portal-wave { display: none; }
+  .ai-floating-hint { display: none; }
+}
+.portal-search-intro { position: relative; display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 28px; }
+.portal-engine-status { display: grid; gap: 9px; justify-items: end; padding-bottom: 3px; }
+.portal-engine-status > span { display: flex; align-items: center; gap: 8px; color: #9faec9; font-size: 11px; }
+.portal-engine-status i { width: 6px; height: 6px; border-radius: 50%; background: #d9af76; }
+.portal-engine-status .is-ready i { background: #63bba6; box-shadow: 0 0 9px #63bba62b; }
+.portal-engine-status > small { color: #697b9a; font-size: 11px; }
+.portal-metrics-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 34px; margin-top: 18px; padding: 20px 0 24px; border-bottom: 1px solid #2a344b; }
+.portal-metrics-strip article { min-width: 0; }
+.portal-metrics-strip article + article { padding-left: 34px; border-left: 1px solid #2a344b; }
+.portal-metrics-strip span { display: block; color: #8e9db7; font-size: 12px; }
+.portal-metrics-strip strong { display: block; margin-top: 10px; color: #e3e9f8; font-size: clamp(24px, 2.5vw, 34px); font-weight: 500; letter-spacing: -.035em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.portal-insights-heading { display: flex; justify-content: space-between; align-items: center; gap: 20px; margin-bottom: 18px; }
+.portal-insights-heading h2 { margin: 0; color: #e1e8f7; font-size: 19px; font-weight: 550; }
+.portal-insights-modes { display: flex; align-items: center; gap: 24px; }
+.portal-insights-modes button { padding: 9px 0; border: 0; border-bottom: 2px solid transparent; color: #7f90ad; background: transparent; font-size: 12px; cursor: pointer; }
+.portal-insights-modes button[aria-pressed="true"] { color: #b5c8ff; border-bottom-color: #8ca9f4; }
+.portal-insights-modes button:focus-visible { outline: 2px solid #91acf2; outline-offset: 4px; }
+.portal-home-columns { grid-template-columns: minmax(0, 1.9fr) minmax(230px, .8fr); gap: 40px; margin-top: 0; padding: 30px 0 6px; border-top: 1px solid #2a344b; }
+.portal-home-columns > .portal-home-panel { padding: 0; border: 0; border-radius: 0; background: transparent; }
+.portal-home-columns > .portal-quick-panel { padding-left: 30px; border-left: 1px solid #2a344b; }
+.portal-home-columns .portal-panel-heading { margin-bottom: 18px; }
+.portal-home-columns h3 { font-size: 15px; font-weight: 550; }
+.portal-home-columns .portal-task-empty { min-height: 120px; padding: 30px 0; text-align: left; }
+.portal-home-columns .portal-home-task-row { min-height: 74px; }
+.portal-home-columns .portal-home-task-identity strong { font-size: 12px; font-weight: 500; }
+.portal-home-columns .portal-home-task-identity small { color: #7789a8; font-size: 11px; }
+.portal-home-columns .portal-quick-panel > button { min-height: 64px; border-top-color: #263149; }
+.portal-home-columns .portal-quick-panel > button > .el-icon { width: 28px; height: 32px; border: 0; border-radius: 0; background: transparent; }
+.portal-home-columns .portal-quick-panel > button b { font-size: 12px; }
+.portal-home-columns .portal-quick-panel > button small { font-size: 10px; }
+.portal-mode .apt-sample-panel { padding: 28px 0 0; border: 0; border-top: 1px solid #2a344b; border-radius: 0; background: transparent; margin-top: 30px; }
+.portal-admin-statistics { margin-top: 36px; padding-top: 28px; border-top: 1px solid #2a344b; }
+@media (min-width: 1101px) {
+  .page-shell.portal-mode { width: calc(100% - 208px); margin-left: 208px; padding: 104px clamp(30px, 4vw, 72px) 42px; }
+  .portal-sidebar, .portal-sidebar.expanded { width: 208px; padding: 20px 14px; box-shadow: none; }
+  .portal-sidebar-role { padding-bottom: 22px; margin-bottom: 8px; }
+  .portal-sidebar-role b, .portal-sidebar-group span { opacity: 1; font-size: 12px; }
+  .portal-sidebar-label, .portal-sidebar.expanded .portal-sidebar-label { height: auto; padding: 24px 12px 8px; opacity: 1; font-weight: 400; font-size: 10px; letter-spacing: .06em; }
+  .portal-sidebar-group { gap: 7px; }
+  .portal-sidebar-group button { gap: 8px; height: 43px; padding: 0 10px; border-radius: 8px; }
+  .portal-sidebar-group button.active { color: #bfd0ff; background: #243251; }
+  .portal-search-dashboard { padding-top: 14px; }
+}
+@media (max-width: 900px) {
+  .portal-search-intro { align-items: flex-start; flex-direction: column; gap: 18px; }
+  .portal-engine-status { justify-items: start; }
+  .portal-engine-status > small { display: none; }
+  .portal-metrics-strip { gap: 20px; }
+  .portal-metrics-strip article + article { padding-left: 20px; }
+}
+@media (max-width: 700px) {
+  .portal-welcome p { margin: 0; }
+  .portal-search-intro { margin-bottom: 22px; }
+  .portal-welcome h1 { font-size: 30px; }
+  .portal-engine-status > span { font-size: 10px; }
+  .portal-search-box { min-height: 64px; }
+  .portal-metrics-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 12px; padding-bottom: 24px; }
+  .portal-metrics-strip article + article { padding-left: 12px; }
+  .portal-metrics-strip article:last-child { grid-column: 1 / -1; padding-left: 0; border-left: 0; }
+  .portal-metrics-strip strong { font-size: 25px; }
+  .portal-home-insights { margin-top: 28px; }
+  .portal-insights-heading { gap: 12px; }
+  .portal-insights-heading h2 { font-size: 17px; }
+  .portal-insights-modes { gap: 16px; }
+  .portal-insights-modes button { font-size: 11px; }
+  .portal-home-columns { grid-template-columns: minmax(0, 1fr); gap: 28px; padding-top: 24px; }
+  .portal-home-columns > .portal-quick-panel { padding: 24px 0 0; border-left: 0; border-top: 1px solid #2a344b; }
+}
+
+
+/* Signed-in report presentation */
+.portal-results { overflow: hidden; border: 1px solid rgba(91, 117, 170, .34); border-radius: 18px; background: linear-gradient(160deg, #18243b 0%, #131d31 72%); box-shadow: 0 22px 64px rgba(3, 8, 20, .18); }
+.portal-results .result-head { align-items: flex-end; padding-bottom: 22px; }
+.portal-results .result-head > div:first-child { display: grid; justify-items: start; }
+.portal-results .result-head h2 { margin: -8px 0 13px; font-size: clamp(25px, 3vw, 34px); letter-spacing: -.035em; }
+.portal-results .result-eyebrow { margin-bottom: 12px; color: #8499c1; font-size: 10px; font-weight: 750; letter-spacing: .15em; text-transform: uppercase; }
+.portal-results .back-button { min-height: 42px; margin-bottom: 22px; border-color: rgba(119, 153, 222, .45); border-radius: 10px; background: rgba(50, 73, 117, .68); }
+.portal-results .el-radio-group { padding: 4px; border-color: rgba(95, 119, 166, .34); border-radius: 11px; background: #10192a; }
+.portal-results .ensemble-verdict { min-height: 152px; padding: 27px 30px; border-radius: 15px; }
+.portal-results .ensemble-verdict-main strong { font-size: clamp(27px, 4vw, 38px); letter-spacing: -.025em; }
+.portal-results .summary-row { align-items: center; margin: 20px 0 14px; gap: 9px; }
+.portal-results .summary-row .el-tag { min-height: 32px; padding-inline: 12px; }
+.portal-results .model-table { overflow: hidden; border-radius: 12px; }
+.portal-results .model-table th.el-table__cell { height: 46px; }
+.portal-results .model-table td.el-table__cell { height: 48px; }
+.portal-results .panel { margin-top: 22px; }
+.portal-results .el-descriptions { overflow: hidden; border-radius: 12px; }
+.portal-results .subhead { margin-top: 30px; }
+
+.portal-theme-toggle > span { display: grid; width: 23px; height: 23px; place-items: center; border: 1px solid currentColor; border-radius: 50%; font-size: 17px; line-height: 1; }
+.portal-theme-toggle:focus-visible { outline: 2px solid #85a8ff; outline-offset: 2px; }
+
+body:has(.page-shell.portal-light) { color-scheme: light; color: #23314b; background: #f3f6fc; }
+.page-shell.portal-light { --surface: #ffffff; --surface-raised: #f6f8fc; --surface-soft: #edf1f8; --line: #dce3ef; --muted: #687790; --text: #25334b; --blue: #3c68c2; --cyan: #258a9c; --red: #cf465b; --green: #15896b; color: #25334b; background: #f3f6fc; }
+.page-shell.portal-light .portal-topbar,
+.page-shell.portal-light .portal-sidebar { color: #2a3851; background: #fff; border-color: #e0e6ef; }
+.page-shell.portal-light .portal-topbar { box-shadow: 0 3px 16px rgba(31, 48, 78, .06); }
+.page-shell.portal-light .portal-topbar-brand,
+.page-shell.portal-light .portal-topbar-actions > button,
+.page-shell.portal-light .portal-topbar-actions > button:hover { color: #33425d; }
+.page-shell.portal-light .portal-topbar-actions > button:hover { background: #eef3fc; }
+.page-shell.portal-light .portal-topbar-actions > .portal-topbar-user { border-color: #e0e6ef; }
+.page-shell.portal-light .portal-topbar-user span { color: #fff; background: #526faf; }
+.page-shell.portal-light .portal-sidebar-role,
+.page-shell.portal-light .portal-sidebar-label { color: #7b89a1; }
+.page-shell.portal-light .portal-sidebar-role > span { color: #fff; background: #5875b3; }
+.page-shell.portal-light .portal-sidebar-group button { color: #61708a; }
+.page-shell.portal-light .portal-sidebar-group button:hover { color: #29446e; background: #f0f4fb; }
+.page-shell.portal-light .portal-sidebar-group button.active { color: #3057a0; background: #e8effd; }
+.page-shell.portal-light .portal-welcome h1,
+.page-shell.portal-light .portal-keys-heading h2,
+.page-shell.portal-light .portal-analytics-title,
+.page-shell.portal-light .portal-insights-heading h2,
+.page-shell.portal-light .portal-home-panel h3,
+.page-shell.portal-light .portal-search-intro h1 { color: #1c2b43; }
+.page-shell.portal-light .portal-welcome p,
+.page-shell.portal-light .portal-engine-status > span,
+.page-shell.portal-light .portal-engine-status > small,
+.page-shell.portal-light .portal-metrics-strip span,
+.page-shell.portal-light .portal-home-panel,
+.page-shell.portal-light .portal-task-empty { color: #63718a; }
+.page-shell.portal-light .portal-search-box { color: #526a93; border-color: #cad6eb; background: #fff; box-shadow: 0 8px 24px rgba(46, 68, 109, .08); }
+.page-shell.portal-light .portal-search-box input { color: #263650; }
+.page-shell.portal-light .portal-search-box input::placeholder { color: #8996ab; }
+.page-shell.portal-light .portal-search-box.is-dragging { background: #edf3ff; }
+.page-shell.portal-light .portal-search-box > button { color: #425a83; }
+.page-shell.portal-light .portal-metrics-strip,
+.page-shell.portal-light .portal-home-task-row,
+.page-shell.portal-light .portal-quick-panel > button,
+.page-shell.portal-light .portal-admin-statistics { border-color: #dfe5ef; }
+.page-shell.portal-light .portal-metrics-strip strong,
+.page-shell.portal-light .portal-home-task-row > strong { color: #24344e; }
+.page-shell.portal-light .portal-home-task-row > span,
+.page-shell.portal-light .portal-home-task-row > small { color: #687892; }
+.page-shell.portal-light .portal-quick-panel > button { color: #32435f; }
+.page-shell.portal-light .portal-quick-panel > button:hover { background: #f6f8fc; }
+.page-shell.portal-light .portal-quick-panel > button small { color: #75839a; }
+.page-shell.portal-light .portal-insights-modes button { color: #62718a; }
+.page-shell.portal-light .portal-insights-modes button[aria-pressed="true"] { color: #3159a3; background: #e7eefc; }
+.page-shell.portal-light .library-trend > header h3,
+.page-shell.portal-light .library-breakdown-heading h3,
+.page-shell.portal-light .library-detail-heading { color: #465570; }
+.page-shell.portal-light .library-tabs { border-color: #dce3ee; background: #edf1f8; }
+.page-shell.portal-light .library-tabs button { color: #64728b; }
+.page-shell.portal-light .library-tabs button.active { color: #2e58a5; background: #fff; box-shadow: 0 1px 4px #34496a1a; }
+.page-shell.portal-light .library-legend span { color: #42516b; }
+.page-shell.portal-light .library-legend b { color: #273852; }
+.page-shell.portal-light .library-legend small,
+.page-shell.portal-light .library-chart-note,
+.page-shell.portal-light .library-trend > header > span { color: #78869d; }
+.page-shell.portal-light .portal-home-panel,
+.page-shell.portal-light .portal-home-task-row,
+.page-shell.portal-light .portal-quick-panel > button { color-scheme: light; }
+.page-shell.portal-light .portal-account-menu,
+.page-shell.portal-light .portal-dropdown,
+.page-shell.portal-light .el-popper.is-light { color: #2b3953; border-color: #dce3ef; background: #fff; box-shadow: 0 12px 32px rgba(31, 48, 78, .16); }
+.page-shell.portal-light .portal-account-menu button,
+.page-shell.portal-light .portal-dropdown button { color: #34435e; }
+.page-shell.portal-light .portal-account-menu button:hover,
+.page-shell.portal-light .portal-dropdown button:hover { background: #eef3fb; }
+.page-shell.portal-light .el-popper,
+.page-shell.portal-light .el-select__popper,
+.page-shell.portal-light .el-dropdown__popper,
+.page-shell.portal-light .el-picker__popper { --el-bg-color-overlay: #fff; --el-text-color-regular: #35445f; --el-border-color-light: #dce3ef; }
+.page-shell.portal-light .portal-key-card,
+.page-shell.portal-light .portal-home-panel,
+.page-shell.portal-light .portal-task-panel,
+.page-shell.portal-light .portal-report-card,
+.page-shell.portal-light .portal-card { color: #34435d; border-color: #dce3ee; background: #fff; box-shadow: 0 8px 28px rgba(37, 55, 88, .045); }
+.page-shell.portal-light .portal-key-card-heading { color: #293953; background: #f4f6fa; }
+.page-shell.portal-light .portal-key-card-heading h3,
+.page-shell.portal-light .portal-key-access summary { color: #293953; }
+.page-shell.portal-light .portal-key-value { border-color: #dce3ee; background: #f5f7fb; }
+.page-shell.portal-light .portal-key-value code,
+.page-shell.portal-light .portal-key-card-body { color: #34435d; }
+.page-shell.portal-light .portal-key-value input,
+.page-shell.portal-light .portal-key-card input,
+.page-shell.portal-light .portal-key-card textarea { color: #263650; background: #fff; }
+.page-shell.portal-light .portal-results { color: #293750; border-color: #dbe3ef; background: linear-gradient(160deg,#fff,#f8faff); box-shadow: 0 20px 55px rgba(40, 57, 90, .08); }
+.page-shell.portal-light .portal-results .result-head { border-color: #e2e7ef; }
+.page-shell.portal-light .portal-results .result-head h2,
+.page-shell.portal-light .portal-results .subhead { color: #20314d; }
+.page-shell.portal-light .portal-results .result-eyebrow { color: #6c7e9c; }
+.page-shell.portal-light .portal-results .back-button { color: #31558f; border-color: #cbd8ec; background: #eef3fb; }
+.page-shell.portal-light .portal-results .back-button:hover { background: #e4ecf9; }
+.page-shell.portal-light .portal-results .el-radio-group { border-color: #dce3ef; background: #f0f3f8; }
+.page-shell.portal-light .portal-results .el-radio-button__inner { color: #5e6e88; }
+.page-shell.portal-light .portal-results .el-radio-button__original-radio:checked + .el-radio-button__inner { color: #284d91; background: #fff; box-shadow: 0 1px 4px #34496a1a !important; }
+.page-shell.portal-light .portal-results .ensemble-verdict { color: #465570; background: #f5f7fb; }
+.page-shell.portal-light .portal-results .ensemble-verdict-title { color: #485a76; }
+.page-shell.portal-light .portal-results .ensemble-verdict-main strong { color: #1f304b; }
+.page-shell.portal-light .portal-results .ensemble-verdict-metrics { color: #63728b; }
+.page-shell.portal-light .portal-results .ensemble-verdict-metrics b { color: #263650; }
+.page-shell.portal-light .portal-results .ensemble-verdict.is-malicious { background: #fff5f6; }
+.page-shell.portal-light .portal-results .ensemble-verdict.is-benign { background: #effaf6; }
+.page-shell.portal-light .portal-results .el-table,
+.page-shell.portal-light .portal-results .el-table tr,
+.page-shell.portal-light .portal-results .el-table th.el-table__cell,
+.page-shell.portal-light .portal-results .el-table td.el-table__cell { color: #34435e; border-color: #e0e6ef; background: #fff; }
+.page-shell.portal-light .portal-results .el-table th.el-table__cell { color: #43536d; background: #f0f3f8; }
+.page-shell.portal-light .portal-results .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell { background: #f8faff; }
+.page-shell.portal-light .portal-results .el-table tbody tr:hover > td.el-table__cell { background: #f2f6fd !important; }
+.page-shell.portal-light .portal-results .el-descriptions__body,
+.page-shell.portal-light .portal-results .el-descriptions__table,
+.page-shell.portal-light .portal-results .el-descriptions__cell { color: #34435e !important; background: #fff !important; border-color: #e0e6ef !important; }
+.page-shell.portal-light .portal-results .el-descriptions__label { color: #64738c !important; background: #f3f5f9 !important; }
+.page-shell.portal-light .portal-results .database-hit,
+.page-shell.portal-light .portal-results .detection-warning { color: #485a75; }
+.page-shell.portal-light .portal-admin-statistics .detection-stats { color: #31415c; }
+.page-shell.portal-light .portal-admin-statistics .ds-scope,
+.page-shell.portal-light .portal-admin-statistics .ds-panel-title h3,
+.page-shell.portal-light .portal-admin-statistics .ds-kpi strong { color: #263650; }
+.page-shell.portal-light .portal-admin-statistics .ds-kpi span,
+.page-shell.portal-light .portal-admin-statistics .ds-panel-title > span,
+.page-shell.portal-light .portal-admin-statistics .ds-route,
+.page-shell.portal-light .portal-admin-statistics .ds-query { color: #66758d; }
+.page-shell.portal-light .portal-admin-statistics .ds-kpi + .ds-kpi,
+.page-shell.portal-light .portal-admin-statistics .ds-route,
+.page-shell.portal-light .portal-admin-statistics .ds-footer { border-color: #e0e6ef; }
+.page-shell.portal-light .ai-assistant-dialog { color-scheme: light; color: #263650; border-color: #d8e1ed; background: linear-gradient(145deg,#fff,#f7f9fd); box-shadow: 0 24px 80px rgba(34, 50, 80, .24); }
+.page-shell.portal-light .ai-assistant-layout { border-color: #e0e6ef; background: #fff; box-shadow: 0 12px 36px rgba(31, 48, 78, .06); }
+.page-shell.portal-light .ai-assistant-aside { border-color: #e2e7ef; background: #f5f7fb; }
+.page-shell.portal-light .ai-new-chat { color: #355487; border-color: #d7e1f0; background: #edf3fc; }
+.page-shell.portal-light .ai-aside-label,
+.page-shell.portal-light .ai-how-to-use,
+.page-shell.portal-light .ai-usage-note p,
+.page-shell.portal-light .ai-assistant-heading p { color: #718099; }
+.page-shell.portal-light .ai-suggestion { color: #4c5d78; }
+.page-shell.portal-light .ai-suggestion:hover { border-color: #dfe6f1; background: #edf2f9; }
+.page-shell.portal-light .ai-usage-note,
+.page-shell.portal-light .ai-sample-context { color: #52627c; border-color: #e0e6ef; background: #f5f7fb; }
+.page-shell.portal-light .ai-usage-note b,
+.page-shell.portal-light .ai-welcome h2,
+.page-shell.portal-light .ai-assistant-heading h1 { color: #283852; }
+.page-shell.portal-light .ai-message-content { border-color: #e0e6ef; background: #f4f6fa; }
+.page-shell.portal-light .ai-message.user .ai-message-content { background: #e8effb; }
+.page-shell.portal-light .ai-message-content p,
+.page-shell.portal-light .ai-message-content b { color: #35445d; }
+.page-shell.portal-light .ai-message-content small { color: #75839a; }
+.page-shell.portal-light .ai-message-avatar { color: #496289; border-color: #dfe5ef; background: #eff3f9; }
+.page-shell.portal-light .ai-composer { border-color: #d9e1ed; background: #fff; }
+.page-shell.portal-light .ai-composer textarea { color: #283852; }
+.page-shell.portal-light .ai-composer textarea::placeholder { color: #8995a8; }
+.page-shell.portal-light .ai-composer-footer { color: #79869b; }
+.page-shell.portal-light .ai-assistant-dialog,.page-shell.portal-light .ai-message-list,.page-shell.portal-light .ai-evidence { color-scheme: light; scrollbar-color: #b5c2d5 #f5f7fb; }
+.page-shell.portal-light .ai-assistant-dialog::-webkit-scrollbar-track,.page-shell.portal-light .ai-message-list::-webkit-scrollbar-track,.page-shell.portal-light .ai-evidence::-webkit-scrollbar-track,.page-shell.portal-light .ai-assistant-dialog::-webkit-scrollbar-corner,.page-shell.portal-light .ai-message-list::-webkit-scrollbar-corner,.page-shell.portal-light .ai-evidence::-webkit-scrollbar-corner,.page-shell.portal-light .ai-assistant-dialog::-webkit-resizer,.page-shell.portal-light .ai-message-list::-webkit-resizer,.page-shell.portal-light .ai-evidence::-webkit-resizer { background: #f5f7fb; }
+.page-shell.portal-light .ai-assistant-dialog::-webkit-scrollbar-thumb,.page-shell.portal-light .ai-message-list::-webkit-scrollbar-thumb,.page-shell.portal-light .ai-evidence::-webkit-scrollbar-thumb { border-color: #f5f7fb; background: #b5c2d5; }
+.page-shell.portal-light .ai-floating-hint { color: #33435f; border-color: #d9e1ed; background: rgba(255,255,255,.96); box-shadow: 0 7px 24px rgba(31,48,78,.14); }
+.page-shell.portal-light .ai-floating-hint::after { border-color: #d9e1ed; background: #fff; }
+.page-shell.portal-light .ai-floating-hint b { color: #24344e; }
+.page-shell.portal-light .ai-floating-hint span { color: #63738d; }
+.page-shell.portal-light .ai-assistant-page { color: #34435d; }
+.page-shell.portal-light .ai-assistant-page h1,
+.page-shell.portal-light .ai-assistant-page h2,
+.page-shell.portal-light .ai-assistant-page h3 { color: #263650; }
+.page-shell.portal-light .ai-assistant-page p,
+.page-shell.portal-light .ai-assistant-page small { color: #65748d; }
+.page-shell.portal-light .ai-assistant-page .ai-message-content { background: #f4f6fa; }
+.page-shell.portal-light .ai-assistant-page .ai-composer { background: #fff; }
+.page-shell.portal-light .ai-assistant-page .ai-message-list { scrollbar-color: #b5c2d5 #f5f7fb; color-scheme: light; }
+.page-shell.portal-light .portal-theme-toggle > span { color: #50688f; background: #f2f5fa; }
+
+@media (max-width: 700px) {
+  .portal-results .result-head { align-items: flex-start; flex-direction: column; }
+  .portal-results .result-head > div:first-child { width: 100%; }
+  .portal-results .result-head > .el-radio-group { align-self: stretch; display: flex; }
+  .portal-results .result-head > .el-radio-group .el-radio-button { flex: 1; }
+  .portal-results .ensemble-verdict { min-height: 0; padding: 20px; }
+  .portal-results .ensemble-verdict-metrics { gap: 12px 18px; }
+  .portal-results .summary-row { margin-top: 16px; }
+  .portal-results .model-table { min-width: 670px; }
+}
+
+.page-shell.portal-light .portal-results .el-table td.el-table__cell { background: #fff !important; }
+.page-shell.portal-light .portal-results .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell { background: #f8faff !important; }
+.page-shell.portal-light .portal-results .el-table tbody tr:hover > td.el-table__cell,
+.page-shell.portal-light .portal-results .el-table__body tr.hover-row > td.el-table__cell,
+.page-shell.portal-light .portal-results .el-table__body tr.current-row > td.el-table__cell { background: #f1f5fb !important; }
+.page-shell.portal-light .portal-search-message,
+.page-shell.portal-light .portal-analysis-error,
+.page-shell.portal-light .portal-query-result,
+.page-shell.portal-light .portal-trace-hit,
+.page-shell.portal-light .portal-search-empty,
+.page-shell.portal-light .portal-demo-disclaimer { color: #3e4e69; }
+.page-shell.portal-light .portal-query-result,
+.page-shell.portal-light .portal-trace-hit { border-color: #dce3ef; background: #fff; }
+.page-shell.portal-light .portal-query-result h2,
+.page-shell.portal-light .portal-query-result-heading h2 { color: #253650; }
+.page-shell.portal-light .portal-query-value { border-color: #e0e6ef; background: #f5f7fb; }
+.page-shell.portal-light .portal-query-value code { color: #304361; }
+.page-shell.portal-light .sample-report-header,
+.page-shell.portal-light .sample-report-panel,
+.page-shell.portal-light .sample-report-card { color: #34435d; border-color: #dce3ef; background: #fff; }
+.page-shell.portal-light .sample-report-identity h1,
+.page-shell.portal-light .sample-report-panel h2,
+.page-shell.portal-light .sample-property-section h3 { color: #263650; }
+.page-shell.portal-light .sample-report-identity p,
+.page-shell.portal-light .sample-detail-note { color: #66758d; }
+.page-shell.portal-light .sample-report-identity code,
+.page-shell.portal-light .sample-report-properties,
+.page-shell.portal-light .sample-pe-table { color: #34435d; border-color: #e0e6ef; background: #f8faff; }
+.page-shell.portal-light .sample-report-tabs { border-color: #dce3ef; background: #f1f4f9; }
+.page-shell.portal-light .sample-report-tabs button { color: #61708a; }
+.page-shell.portal-light .sample-report-tabs button.active { color: #3159a3; background: #fff; }
+.page-shell.portal-light .sample-report-list { border-color: #e0e6ef; }
+.page-shell.portal-light .sample-report-back { color: #355b9c; }
+.page-shell.portal-light .portal-auth-dialog,
+.page-shell.portal-light .portal-dialog,
+.page-shell.portal-light .portal-modal { color: #2b3953; border-color: #dce3ef; background: #fff; }
+.page-shell.portal-light input,
+.page-shell.portal-light textarea,
+.page-shell.portal-light select { color-scheme: light; }
+.page-shell.portal-light .el-input__wrapper,
+.page-shell.portal-light .el-textarea__inner,
+.page-shell.portal-light .el-select__wrapper { color: #34435d; background: #fff; box-shadow: 0 0 0 1px #d7dfeb inset; }
+.page-shell.portal-light .el-input__inner,
+.page-shell.portal-light .el-textarea__inner { color: #34435d; }
+.page-shell.portal-light .el-dialog { color: #34435d; border-color: #dce3ef; background: #fff; }
+.page-shell.portal-light .el-dialog__title,
+.page-shell.portal-light .el-message-box__title { color: #273750; }
+.page-shell.portal-light .el-dialog__body,
+.page-shell.portal-light .el-message-box__content { color: #53627c; }
+.page-shell.portal-light .el-message-box { border-color: #dce3ef; background: #fff; }
+.page-shell.portal-light .el-message-box__btns button:not(.el-button--primary) { color: #455672; border-color: #d7dfeb; background: #f5f7fb; }
+.page-shell.portal-light .el-scrollbar__bar .el-scrollbar__thumb { background: #9dacbf; }
+.page-shell.portal-light .library-tabs,
+.page-shell.portal-light .is-embedded .library-tabs { border-color: #dce3ef !important; background: #edf1f8 !important; }
+.page-shell.portal-light .library-tabs button,
+.page-shell.portal-light .is-embedded .library-tabs button { color: #64728b !important; }
+.page-shell.portal-light .library-tabs button.active,
+.page-shell.portal-light .is-embedded .library-tabs button.active { color: #2e58a5 !important; background: #fff !important; }
+.page-shell.portal-light .portal-quick-panel > button b,
+.page-shell.portal-light .portal-quick-panel > button small { color: #34435e !important; }
+.page-shell.portal-light .portal-quick-panel > button small { color: #75839a !important; }
+.page-shell.portal-light .ai-assistant-dialog .ai-welcome h3,
+.page-shell.portal-light .ai-assistant-dialog .ai-welcome p,
+.page-shell.portal-light .ai-assistant-dialog .ai-welcome h2 { color: #283852 !important; }
+.page-shell.portal-light .ai-assistant-dialog .ai-welcome p { color: #718099 !important; }
+.page-shell.portal-light .ai-assistant-dialog .ai-suggestion { color: #4c5d78 !important; }
+.page-shell.portal-light .ai-assistant-dialog .ai-composer-footer,
+.page-shell.portal-light .ai-assistant-dialog .ai-disclaimer { color: #79869b !important; }
+.page-shell.portal-light .library-ring-center strong { color: #283852; }
+.page-shell.portal-light .library-ring-center span { color: #74829a; }
+
+/* Light theme coverage for task center and shared workspace content */
+.page-shell.portal-light .portal-page-heading h2 { color: #21324e; }
+.page-shell.portal-light .portal-page-heading p { color: #687892; }
+.page-shell.portal-light .portal-task-filters { border-color: #d9e2ef; background: #fff; box-shadow: 0 8px 26px rgba(37,55,88,.06); }
+.page-shell.portal-light .portal-task-filters label { color: #53647f; }
+.page-shell.portal-light .portal-task-filters input,
+.page-shell.portal-light .portal-task-filters select { border-color: #cbd7e7; background: #f8faff; color: #293a56; color-scheme: light; }
+.page-shell.portal-light .portal-task-table-card { border-color: #d9e2ef; background: #fff; box-shadow: 0 8px 26px rgba(37,55,88,.06); }
+.page-shell.portal-light .portal-task-tabs { border-color: #dbe3ef; }
+.page-shell.portal-light .portal-task-tabs button { color: #61718d; }
+.page-shell.portal-light .portal-task-tabs button.is-active { color: #3159a3; border-color: #668df2; }
+.page-shell.portal-light .portal-task-table { color: #3b4b65; }
+.page-shell.portal-light .portal-task-table th { color: #53647e; background: #f0f3f8; }
+.page-shell.portal-light .portal-task-table td { border-color: #e0e6ef; }
+.page-shell.portal-light .portal-task-table tbody tr:hover { background: #f3f6fc; }
+.page-shell.portal-light .portal-task-identity strong { color: #253650; }
+.page-shell.portal-light .portal-task-identity code,
+.page-shell.portal-light .portal-task-time,
+.page-shell.portal-light .portal-task-mail-status { color: #71819a; }
+.page-shell.portal-light .portal-task-footer { border-color: #e0e6ef; color: #71819a; }
+.page-shell.portal-light .portal-task-empty { color: #71819a; }
+.page-shell.portal-light .portal-task-action button { color: #3c68c2; }
+.page-shell.portal-light .portal-task-action button:hover { color: #244e9b; }
+@media (min-width: 1101px) {
+  .portal-tasks-page .portal-task-filters { display: grid; grid-template-columns: minmax(260px, 1fr) 180px 180px 160px auto auto; align-items: end; }
+  .portal-tasks-page .portal-task-keyword { min-width: 0; }
+}
+
+/* Final light-theme pass, intentionally last so component defaults cannot override it. */
+.page-shell.portal-light { color: #263650; background: #f3f6fc; }
+.page-shell.portal-light .portal-workspace-page { color: #52627b; }
+.page-shell.portal-light .portal-workspace-page p,
+.page-shell.portal-light .portal-workspace-page li,
+.page-shell.portal-light .portal-workspace-page dt { color: #5d6d86; }
+.page-shell.portal-light .portal-workspace-page h1,
+.page-shell.portal-light .portal-workspace-page h2,
+.page-shell.portal-light .portal-workspace-page h3,
+.page-shell.portal-light .portal-workspace-page h4,
+.page-shell.portal-light .portal-workspace-page strong,
+.page-shell.portal-light .portal-workspace-page b { color: #263650; }
+
+/* Personal profile and notification settings */
+.page-shell.portal-light .personal-account-page { color: #52627b; }
+.page-shell.portal-light .personal-account-header { border-bottom: 1px solid #dce3ef; }
+.page-shell.portal-light .personal-account-avatar { color: #fff; background: #3f609e; box-shadow: 0 8px 20px rgba(63,96,158,.2); }
+.page-shell.portal-light .personal-account-header h2 { color: #1f304b; }
+.page-shell.portal-light .personal-account-header p { color: #687892; }
+.page-shell.portal-light .portal-role-badge { color: #3159a3; border-color: #bfd0ec; background: #edf3ff; }
+.page-shell.portal-light .personal-account-tabs { border-color: #d6dfed; }
+.page-shell.portal-light .personal-account-tabs button { color: #60718d; }
+.page-shell.portal-light .personal-account-tabs button:hover { color: #3159a3; }
+.page-shell.portal-light .personal-account-tabs button.active { color: #244f9e; border-bottom-color: #5079d3; }
+.page-shell.portal-light .personal-account-details > div { border-color: #e0e6ef; }
+.page-shell.portal-light .personal-account-details dt { color: #63738e; }
+.page-shell.portal-light .personal-account-details dd { color: #263650; }
+.page-shell.portal-light .personal-notification-settings { color: #52627b; }
+.page-shell.portal-light .personal-notification-settings h3,
+.page-shell.portal-light .personal-comments-heading h3 { color: #263650; }
+.page-shell.portal-light .personal-notification-settings p { color: #687892; }
+.page-shell.portal-light .personal-notification-settings label { color: #34435d; }
+.page-shell.portal-light .personal-notification-settings input { accent-color: #4d72c7; }
+.page-shell.portal-light .personal-password-form input { color: #263650 !important; background: #fff !important; border-color: #cbd7e7 !important; }
+.page-shell.portal-light .personal-password-form input::placeholder { color: #8995a8; }
+.page-shell.portal-light .notification-options label { border-color: #d7e0ed; background: #f8faff; }
+.page-shell.portal-light .notification-options b { color: #2b3b57; }
+.page-shell.portal-light .notification-options small { color: #687892; }
+.page-shell.portal-light .personal-comments-heading { border-bottom: 1px solid #dce3ef; }
+.page-shell.portal-light .personal-comments-heading h3 span { color: #71819a; }
+.page-shell.portal-light .personal-comments-list li { border-color: #e0e6ef; }
+.page-shell.portal-light .personal-comment-meta { color: #71819a; }
+.page-shell.portal-light .personal-comment-sample { color: #3159a3; }
+.page-shell.portal-light .personal-comments-list li > p { color: #43536d; }
+.page-shell.portal-light .personal-comments-empty { color: #71819a; }
+.page-shell.portal-light .personal-comments-empty h3 { color: #2b3b57; }
+
+/* API documentation */
+.page-shell.portal-light .api-reference-nav button { color: #53647f; }
+.page-shell.portal-light .api-reference-nav button.active { color: #3159a3; background: #e8effd; border-color: #cbd8ec; }
+.page-shell.portal-light .api-reference-nav small { color: #5278c6; }
+.page-shell.portal-light .api-reference-content,
+.page-shell.portal-light .api-reference-summary { color: #52627b; border-color: #dce3ef; background: #fff; box-shadow: 0 8px 26px rgba(37,55,88,.05); }
+.page-shell.portal-light .api-reference-content h3,
+.page-shell.portal-light .api-reference-content h4,
+.page-shell.portal-light .api-reference-summary h3,
+.page-shell.portal-light .api-reference-summary strong { color: #263650; }
+.page-shell.portal-light .api-reference-content p,
+.page-shell.portal-light .api-reference-content li,
+.page-shell.portal-light .api-reference-summary p { color: #5d6d86; }
+.page-shell.portal-light .api-reference-status { color: #4771bd; }
+.page-shell.portal-light .api-reference-path,
+.page-shell.portal-light .api-reference-content pre { color: #34435d; background: #f5f7fb; border-color: #dce3ef; }
+.page-shell.portal-light .api-reference-path b { color: #187b68; }
+.page-shell.portal-light .api-reference-path code,
+.page-shell.portal-light .api-reference-content pre { color: #334b70; }
+.page-shell.portal-light .api-reference-summary { border-top: 1px solid #dce3ef; }
+
+/* All shared controls in light mode */
+.page-shell.portal-light .portal-account-button,
+.page-shell.portal-light .portal-link-button { color: #355b9c; border-color: #cbd8ec; background: #f1f5fc; }
+.page-shell.portal-light .portal-account-button:hover,
+.page-shell.portal-light .portal-link-button:hover { color: #244e9b; background: #e5edf9; }
+.page-shell.portal-light .portal-account-button:disabled { color: #8c9ab0; border-color: #dce3ef; background: #f5f7fb; }
+.page-shell.portal-light .portal-content-card,
+.page-shell.portal-light .portal-home-panel,
+.page-shell.portal-light .portal-card { color: #52627b; border-color: #dce3ef; background: #fff; }
+.page-shell.portal-light .portal-content-card h3,
+.page-shell.portal-light .portal-home-panel h3 { color: #263650; }
+.page-shell.portal-light .portal-content-card input,
+.page-shell.portal-light .portal-content-card textarea,
+.page-shell.portal-light .portal-content-card select { color: #263650; background: #fff; border-color: #cbd7e7; }
+.page-shell.portal-light .portal-task-table { color: #3b4b65; }
+.page-shell.portal-light .portal-task-table th { color: #53647e; background: #f0f3f8; }
+.page-shell.portal-light .portal-task-table td { color: #43536d; border-color: #e0e6ef; }
+.page-shell.portal-light .portal-task-table td strong { color: #263650; }
+.page-shell.portal-light,
+.page-shell.portal-light * { scrollbar-color: #aebdce #f3f6fc; }
+.page-shell.portal-light ::-webkit-scrollbar-track { background: #f3f6fc; }
+.page-shell.portal-light ::-webkit-scrollbar-thumb { background: #aebdce; border: 2px solid #f3f6fc; border-radius: 10px; }
+
+/* Light theme readability and spacing refinement. */
+.page-shell.portal-light {
+  --text: #1f304b;
+  --muted: #52627b;
+  --line: #cbd7e7;
+  color: #263650;
+}
+.page-shell.portal-light .portal-workspace-page,
+.page-shell.portal-light .portal-workspace-page p,
+.page-shell.portal-light .portal-workspace-page li,
+.page-shell.portal-light .portal-workspace-page dt,
+.page-shell.portal-light .portal-workspace-page dd,
+.page-shell.portal-light .portal-workspace-page span,
+.page-shell.portal-light .portal-workspace-page label {
+  color: #52627b;
+}
+.page-shell.portal-light .portal-workspace-page h1,
+.page-shell.portal-light .portal-workspace-page h2,
+.page-shell.portal-light .portal-workspace-page h3,
+.page-shell.portal-light .portal-workspace-page h4,
+.page-shell.portal-light .portal-workspace-page strong,
+.page-shell.portal-light .portal-workspace-page b,
+.page-shell.portal-light .portal-workspace-page th {
+  color: #1f304b;
+}
+.page-shell.portal-light .portal-page-heading h2,
+.page-shell.portal-light .portal-keys-heading h2,
+.page-shell.portal-light .portal-search-intro h1,
+.page-shell.portal-light .portal-welcome h1 { color: #172946 !important; }
+.page-shell.portal-light .portal-page-heading p,
+.page-shell.portal-light .portal-welcome p,
+.page-shell.portal-light .portal-analytics-title,
+.page-shell.portal-light .portal-engine-status > span,
+.page-shell.portal-light .portal-engine-status > small { color: #52627b !important; }
+
+/* White cards get breathing room and stronger hierarchy. */
+.page-shell.portal-light .api-reference-summary,
+.page-shell.portal-light .api-reference-content,
+.page-shell.portal-light .portal-content-card,
+.page-shell.portal-light .portal-home-panel,
+.page-shell.portal-light .portal-task-panel,
+.page-shell.portal-light .portal-task-table-card,
+.page-shell.portal-light .portal-key-card,
+.page-shell.portal-light .portal-card,
+.page-shell.portal-light .portal-results {
+  padding: 28px 34px;
+  color: #3f506b;
+  background: #fff;
+  border-color: #cbd7e7;
+}
+.page-shell.portal-light .api-reference-summary { margin-top: 24px; }
+.page-shell.portal-light .portal-key-card-heading { margin: -28px -34px 24px; padding: 18px 24px; }
+.page-shell.portal-light .portal-key-card-body { padding: 0; }
+.page-shell.portal-light .portal-key-card-body p,
+.page-shell.portal-light .portal-key-card-body dt,
+.page-shell.portal-light .portal-key-card-body dd,
+.page-shell.portal-light .portal-key-card-body span,
+.page-shell.portal-light .portal-chart-summary,
+.page-shell.portal-light .portal-chart-legend,
+.page-shell.portal-light .portal-chart-dates { color: #52627b !important; }
+.page-shell.portal-light .portal-key-card-body strong,
+.page-shell.portal-light .portal-chart-summary strong { color: #1f304b !important; }
+.page-shell.portal-light .portal-key-metrics > div { background: #f4f7fb; border-color: #cbd7e7; }
+.page-shell.portal-light .portal-key-metrics span,
+.page-shell.portal-light .portal-key-metrics small { color: #52627b !important; }
+.page-shell.portal-light .portal-key-metrics strong { color: #1f304b !important; }
+.page-shell.portal-light .portal-usage-chart circle { fill: #fff; stroke: #587cd1; }
+
+/* API and code blocks */
+.page-shell.portal-light .api-reference-content p,
+.page-shell.portal-light .api-reference-content li,
+.page-shell.portal-light .api-reference-summary p { color: #4d5e78 !important; }
+.page-shell.portal-light .api-reference-content pre { padding: 20px 22px; color: #263f67 !important; background: #f3f6fb; }
+.page-shell.portal-light .api-reference-path { padding: 18px 20px; color: #263f67; }
+.page-shell.portal-light .api-reference-summary h3 { margin-top: 0; }
+
+/* Home search controls */
+.page-shell.portal-light .portal-search-box { color: #3f5f96; border-color: #b9cbe7; background: #fff; }
+.page-shell.portal-light .portal-search-box input { color: #263650 !important; }
+.page-shell.portal-light .portal-search-box input::placeholder { color: #687892 !important; }
+.page-shell.portal-light .portal-search-filters,
+.page-shell.portal-light .portal-file-search { color: #355b9c !important; border-color: #cbd7e7; }
+.page-shell.portal-light .portal-submit-search { color: #fff !important; background: #4168b6; border-color: #355ca8; }
+.page-shell.portal-light .portal-submit-search:hover { background: #3159a3; }
+.page-shell.portal-light .portal-submit-search:disabled { color: #fff !important; background: #8ca5d3; opacity: 1; }
+.page-shell.portal-light .portal-search-upload-options { color: #34435d; border-color: #cbd7e7; background: #fff; }
+.page-shell.portal-light .portal-search-upload-options button { color: #34435d; }
+.page-shell.portal-light .portal-search-upload-options button:hover { background: #eef3fb; }
+
+/* Recent records and APT rows */
+.page-shell.portal-light .portal-home-task-row,
+.page-shell.portal-light .portal-quick-panel > button { padding: 18px 20px; }
+.page-shell.portal-light .portal-home-task-row > strong,
+.page-shell.portal-light .portal-home-task-row > span,
+.page-shell.portal-light .portal-home-task-row > small { color: #3e506b !important; }
+.page-shell.portal-light .apt-sample-panel { padding: 28px 34px; }
+.page-shell.portal-light .apt-sample-description,
+.page-shell.portal-light .apt-sample-usage,
+.page-shell.portal-light .apt-sample-message,
+.page-shell.portal-light .apt-sample-meta { color: #52627b !important; }
+.page-shell.portal-light .apt-sample-list { border-color: #cbd7e7; }
+.page-shell.portal-light .apt-sample-row { padding: 16px 4px; border-color: #d9e2ef; }
+.page-shell.portal-light .apt-sample-sha { color: #3159a3 !important; }
+.page-shell.portal-light .apt-sample-tag { color: #435774 !important; border-color: #cbd7e7; background: #f1f5fb; }
+.page-shell.portal-light .apt-sample-row > a,
+.page-shell.portal-light .apt-sample-next { color: #3159a3 !important; }
+
+/* Stronger contrast for charts, statistics and navigation. */
+.page-shell.portal-light .library-legend span,
+.page-shell.portal-light .library-legend small,
+.page-shell.portal-light .library-chart-note,
+.page-shell.portal-light .ds-legend span,
+.page-shell.portal-light .ds-route,
+.page-shell.portal-light .ds-query,
+.page-shell.portal-light .ds-footer { color: #52627b !important; }
+.page-shell.portal-light .library-legend b,
+.page-shell.portal-light .ds-legend b,
+.page-shell.portal-light .ds-route b,
+.page-shell.portal-light .ds-query strong,
+.page-shell.portal-light .ds-kpi strong { color: #1f304b !important; }
+.page-shell.portal-light .portal-sidebar-group button,
+.page-shell.portal-light .portal-sidebar-bottom button { color: #3e5d91; }
+.page-shell.portal-light .portal-sidebar-label,
+.page-shell.portal-light .portal-sidebar-role { color: #52627b; }
+
+/* Consistent spacing on the long API and task pages. */
+.page-shell.portal-light .api-reference-layout { gap: 28px; }
+.page-shell.portal-light .api-reference-roadmap { gap: 20px; }
+.page-shell.portal-light .portal-task-filters { padding: 22px 24px; }
+.page-shell.portal-light .portal-task-table-card { padding: 24px 28px; }
+
+/* Community search light-theme correction. */
+.page-shell.portal-light .community-lookup { color: #3f506b; }
+.page-shell.portal-light .community-lookup label { color: #3f506b !important; }
+.page-shell.portal-light .community-lookup-row { padding: 12px 12px 12px 22px; border-color: #b9cbe7; background: #fff; box-shadow: 0 8px 24px rgba(46,68,109,.08); }
+.page-shell.portal-light .community-search-symbol { color: #4e6fae; }
+.page-shell.portal-light .community-lookup-row input { color: #263650 !important; background: transparent; }
+.page-shell.portal-light .community-lookup-row input::placeholder { color: #687892 !important; }
+.page-shell.portal-light .community-lookup-row .portal-primary-button { color: #fff !important; background: #4168b6; border-color: #355ca8; }
+.page-shell.portal-light .community-lookup-result { padding: 28px 32px; color: #3f506b; border-color: #cbd7e7; background: #fff; }
+.page-shell.portal-light .community-landing-empty > span { color: #4168b6; background: #e8effd; }
+.page-shell.portal-light .community-landing-empty h3,
+.page-shell.portal-light .sample-community-empty h3 { color: #263650 !important; }
+.page-shell.portal-light .community-landing-empty p,
+.page-shell.portal-light .sample-community-empty p,
+.page-shell.portal-light .sample-community-state { color: #52627b !important; }
+.page-shell.portal-light .sample-community { color: #3f506b; }
+.page-shell.portal-light .sample-community-heading { border-color: #d5dfed; }
+.page-shell.portal-light .sample-community-heading h2,
+.page-shell.portal-light .sample-community-comment-heading strong { color: #263650 !important; }
+.page-shell.portal-light .sample-community-total,
+.page-shell.portal-light .sample-community-identity > span,
+.page-shell.portal-light .sample-community-comment-heading time { color: #52627b !important; }
+.page-shell.portal-light .sample-community-identity,
+.page-shell.portal-light .sample-community-composer,
+.page-shell.portal-light .sample-community-comment { border-color: #dce3ef; }
+.page-shell.portal-light .sample-community-identity code,
+.page-shell.portal-light .sample-community-comment > p { color: #3f506b !important; }
+.page-shell.portal-light .sample-community-composer label { color: #3f506b !important; }
+.page-shell.portal-light .sample-community-composer textarea { color: #263650 !important; background: #fff; border-color: #cbd7e7; }
+.page-shell.portal-light .sample-community-composer textarea::placeholder { color: #687892 !important; }
+.page-shell.portal-light .sample-community-compose-footer { color: #52627b; }
+
+/* Final contrast pass for the screens shown in the feedback screenshots. */
+.page-shell.portal-light .portal-analysis-progress {
+  color: #263650;
+  border-color: #cbd7e7;
+  background: radial-gradient(ellipse at 50% 38%, #ffffff 0%, #f2f6fc 72%);
+  box-shadow: 0 16px 42px rgba(37, 55, 88, .08);
+}
+.page-shell.portal-light .portal-analysis-progress strong { color: #1e304d; }
+.page-shell.portal-light .portal-analysis-progress p { color: #52627b; }
+.page-shell.portal-light .portal-query-result {
+  color: #2b3d59;
+  border-color: #cbd7e7;
+  background: #ffffff;
+}
+.page-shell.portal-light .portal-query-result > p,
+.page-shell.portal-light .portal-query-result .portal-inline-note,
+.page-shell.portal-light .portal-query-result .portal-search-source { color: #52627b; }
+.page-shell.portal-light .portal-query-result .el-table,
+.page-shell.portal-light .portal-query-result .el-table tr,
+.page-shell.portal-light .portal-query-result .el-table th.el-table__cell,
+.page-shell.portal-light .portal-query-result .el-table td.el-table__cell {
+  color: #34435d;
+  border-color: #dbe3ef;
+  background: #ffffff;
+}
+.page-shell.portal-light .portal-query-result .el-table th.el-table__cell {
+  color: #263f67;
+  background: #eef3fa;
+}
+.page-shell.portal-light .portal-query-result .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell { background: #f8faff; }
+.page-shell.portal-light .portal-query-result .el-table tbody tr:hover > td.el-table__cell { background: #f0f5fd !important; }
+
+/* BatchDetection is scoped, so the light-theme rules intentionally target its
+   class names from the page shell as well. */
+.page-shell.portal-light .batch-panel,
+.page-shell.portal-light .batch-upload { color: #34435d; border-color: #cbd7e7; background: #ffffff; }
+.page-shell.portal-light .batch-toolbar { color: #263650; }
+.page-shell.portal-light .batch-note,
+.page-shell.portal-light .batch-code,
+.page-shell.portal-light .batch-preview li small { color: #5d6d86; }
+.page-shell.portal-light .batch-summary,
+.page-shell.portal-light .batch-preview { color: #34435d; border: 1px solid #d7e0ed; background: #f5f8fc; }
+.page-shell.portal-light .batch-row,
+.page-shell.portal-light .batch-row-current,
+.page-shell.portal-light .batch-details { color: #34435d; border-color: #dbe3ef; background: #ffffff; }
+.page-shell.portal-light .batch-row-name strong { color: #1f304b; }
+.page-shell.portal-light .batch-row-name code { color: #526b92; }
+.page-shell.portal-light .batch-status.status-running { color: #2463ac; }
+.page-shell.portal-light .batch-status.status-pending_schedule,
+.page-shell.portal-light .batch-status.status-queued { color: #6245a7; }
+.page-shell.portal-light .batch-status.status-partial_failure,
+.page-shell.portal-light .batch-status.status-needs_review,
+.page-shell.portal-light .batch-status.status-uploading,
+.page-shell.portal-light .batch-status.status-pending_upload { color: #9a6500; }
+.page-shell.portal-light .batch-status.status-invalid { color: #b6324a; }
+.page-shell.portal-light .batch-actions button,
+.page-shell.portal-light .batch-row button { color: #315b9e; border-color: #c4d3e9; background: #eef4fc; }
+.page-shell.portal-light .batch-actions button:hover,
+.page-shell.portal-light .batch-row button:hover { color: #20457f; background: #e1ebfa; }
+.page-shell.portal-light .batch-actions button:disabled { color: #8290a5; background: #f1f4f8; }
+
+/* Return actions should read as actions in every light-theme report view. */
+.page-shell.portal-light .back-button,
+.page-shell.portal-light .portal-back-button,
+.page-shell.portal-light .sample-report-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 42px;
+  margin-bottom: 16px;
+  padding: 9px 16px;
+  border: 1px solid #b9cbe7;
+  border-radius: 10px;
+  color: #244d8e !important;
+  background: #edf3fc !important;
+  font: inherit;
+  font-weight: 650;
+  text-decoration: none;
+  cursor: pointer;
+}
+.page-shell.portal-light .back-button:hover,
+.page-shell.portal-light .portal-back-button:hover,
+.page-shell.portal-light .sample-report-back:hover { color: #1d3f78 !important; background: #e1ebfa !important; }
+.page-shell.portal-light .back-button:focus-visible,
+.page-shell.portal-light .portal-back-button:focus-visible,
+.page-shell.portal-light .sample-report-back:focus-visible { outline: 2px solid #6f97df; outline-offset: 3px; }
+
+/* AI assistant controls and prose need the same readable contrast as the rest
+   of the light workspace. */
+.page-shell.portal-light .ai-assistant-dialog { color: #273750; border-color: #d1ddeb; background: #ffffff; color-scheme: light; }
+.page-shell.portal-light .ai-dialog-header { border-color: #dfe6f0; }
+.page-shell.portal-light .ai-dialog-header h2,
+.page-shell.portal-light .ai-assistant-heading h1 { color: #1e304d !important; }
+.page-shell.portal-light .ai-dialog-header p,
+.page-shell.portal-light .ai-assistant-heading p { color: #5d6e88 !important; }
+.page-shell.portal-light .ai-dialog-close { color: #334a70; border-color: #cbd8ea; background: #edf2fa; }
+.page-shell.portal-light .ai-reset-chat { color: #315a9f; border-color: #cbd8ea; background: #edf3fc; }
+.page-shell.portal-light .ai-message-list { color: #273750; }
+.page-shell.portal-light .ai-welcome h2,
+.page-shell.portal-light .ai-welcome h3 { color: #1f314d !important; }
+.page-shell.portal-light .ai-welcome p { color: #526681 !important; }
+.page-shell.portal-light .ai-suggestion { color: #334967 !important; border-color: #d6e1f0; background: #eef3fb; }
+.page-shell.portal-light .ai-suggestion:hover { background: #e4edf9; }
+.page-shell.portal-light .ai-composer { border-color: #cbd8e8; background: #f8faff; }
+.page-shell.portal-light .ai-composer textarea { color: #263650; }
+.page-shell.portal-light .ai-composer textarea::placeholder { color: #71819a; }
+.page-shell.portal-light .ai-composer-footer { color: #52627b !important; }
+.page-shell.portal-light .ai-composer-footer button { color: #ffffff; border-color: #3a61ad; background: #466fc2; }
+.page-shell.portal-light .ai-composer-footer button:disabled { color: #647590; border-color: #d1dbe9; background: #d7e0ef; }
+.page-shell.portal-light .ai-disclaimer { color: #5d6e88 !important; }
+.page-shell.portal-light .ai-how-to-use,
+.page-shell.portal-light .ai-compact-help summary { color: #315fa7; }
+.page-shell.portal-light .ai-compact-help p { color: #526681; }
+.page-shell.portal-light .ai-message-content { color: #2b3d59; border-color: #d7e1ee; background: #f2f5fa; }
+.page-shell.portal-light .ai-message-content p { color: #2b3d59; }
+.page-shell.portal-light .ai-message-content b { color: #203452; }
+.page-shell.portal-light .ai-message-content small { color: #697b96; }
+.page-shell.portal-light .ai-evidence { color: #334967; }
+.page-shell.portal-light .ai-evidence summary { color: #315fa7; }
+.page-shell.portal-light .ai-evidence-field { border-color: #d9e2ee; }
+
+/* AI assistant header actions and quick prompts in the light theme. */
+.page-shell.portal-light .ai-dialog-actions { gap: 10px; }
+.page-shell.portal-light .ai-dialog-actions .ai-reset-chat,
+.page-shell.portal-light .ai-dialog-actions .ai-dialog-close {
+  display: inline-grid;
+  width: 46px;
+  height: 46px;
+  min-width: 46px;
+  place-items: center;
+  margin: 0;
+  padding: 0;
+  border: 1px solid #c4d3e8;
+  border-radius: 12px;
+  color: #315b9e;
+  background: #edf3fc;
+  box-shadow: 0 3px 10px rgba(45, 75, 125, .08);
+  font-size: 25px;
+  line-height: 1;
+}
+.page-shell.portal-light .ai-dialog-actions .ai-reset-chat:hover,
+.page-shell.portal-light .ai-dialog-actions .ai-dialog-close:hover {
+  color: #20457f;
+  border-color: #9eb7df;
+  background: #e1ebfa;
+}
+.page-shell.portal-light .ai-dialog-actions .ai-reset-chat:focus-visible,
+.page-shell.portal-light .ai-dialog-actions .ai-dialog-close:focus-visible {
+  outline: 2px solid #6f97df;
+  outline-offset: 3px;
+}
+.page-shell.portal-light .ai-dialog-actions .ai-reset-chat { font-size: 29px; }
+.page-shell.portal-light .ai-quick-prompts { gap: 10px; margin-top: 18px; }
+.page-shell.portal-light .ai-quick-prompts button {
+  padding: 10px 14px;
+  border: 1px solid #c3d2e8;
+  border-radius: 999px;
+  color: #2f4f82;
+  background: #edf3fc;
+  box-shadow: 0 3px 10px rgba(45, 75, 125, .06);
+  font-size: 12px;
+  font-weight: 600;
+}
+.page-shell.portal-light .ai-quick-prompts button:hover {
+  color: #1f427c;
+  border-color: #9eb7df;
+  background: #e1ebfa;
+}

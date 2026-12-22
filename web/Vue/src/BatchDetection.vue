@@ -114,7 +114,7 @@ const props = defineProps({
   expandInitial: Boolean
 })
 const emit = defineEmits(['open-batch', 'open-report', 'single-file'])
-defineExpose({ openPicker })
+defineExpose({ openPicker, acceptFiles })
 
 const folderPicker = ref()
 const filePicker = ref()
@@ -200,6 +200,11 @@ function chooseFiles(event) {
   const isFolder = event.target === folderPicker.value
   const selected = Array.from(event.target.files)
   event.target.value = ''
+  acceptFiles(selected, isFolder)
+}
+
+function acceptFiles(selected, isFolder = false) {
+  if (busy.value) return
   if (!selected.length) return
   if (props.mode === 'upload' && batch.value?.status !== 'uploading') {
     clearBatch()

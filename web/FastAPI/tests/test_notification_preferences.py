@@ -23,12 +23,14 @@ class NotificationPreferenceTests(unittest.TestCase):
         self.client = TestClient(app)
 
     def test_read_defaults_and_saved_values_are_owned_and_uncached(self):
-        for row, expected in [(None, True), ({'detection_email_enabled': 0}, False),
-                              ({'detection_email_enabled': 1}, True)]:
+        for row, single, batch in [(None, False, True),
+                                   ({'single_email_enabled': 0, 'batch_email_enabled': 0}, False, False),
+                                   ({'single_email_enabled': 1, 'batch_email_enabled': 0}, True, False)]:
             self.cursor.fetchone.return_value = row
             response = self.client.get('/auth/notification-preferences')
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(response.json(), {'detection_email_enabled': expected})
+            self.assertEqual(response.json(), {'single_email_enabled': single, 'batch_email_enabled': batch,
+                                               'detection_email_enabled': single or batch})
             self.assertEqual(response.headers['cache-control'], 'no-store')
             self.assertEqual(self.cursor.execute.call_args.args[1], (17,))
 
@@ -38,11 +40,21 @@ class NotificationPreferenceTests(unittest.TestCase):
                                        json={'detection_email_enabled': enabled},
                                        headers={'X-CSRF-Token': 'fixture-csrf'})
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(response.json(), {'detection_email_enabled': enabled})
-            self.assertEqual(self.cursor.execute.call_args.args[1], (17, enabled, enabled))
+            self.assertEqual(response.json(), {'single_email_enabled': enabled, 'batch_email_enabled': enabled,
+                                               'detection_email_enabled': enabled})
+            self.assertEqual(self.cursor.execute.call_args.args[1], (17, enabled, enabled, enabled, enabled))
             self.assertIn('ON DUPLICATE KEY UPDATE', self.cursor.execute.call_args.args[0])
             self.assertEqual(self.sessions.require_csrf.call_args.args[1], 'fixture-csrf')
         self.assertEqual(self.connection.commit.call_count, 2)
+
+    def test_independent_switches_are_saved_without_coupling(self):
+        for single, batch in [(False, True), (True, False), (False, False), (True, True)]:
+            response = self.client.put('/auth/notification-preferences', json={
+                'single_email_enabled': single, 'batch_email_enabled': batch})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()['single_email_enabled'], single)
+            self.assertEqual(response.json()['batch_email_enabled'], batch)
+            self.assertEqual(self.cursor.execute.call_args.args[1], (17, single, batch, single, batch))
 
     def test_anonymous_and_invalid_csrf_cannot_access_database(self):
         self.sessions.identity.side_effect = HTTPException(401)
@@ -54,7 +66,10 @@ class NotificationPreferenceTests(unittest.TestCase):
 
     def test_cannot_set_other_user_or_coerce_non_boolean_values(self):
         for body in ({'detection_email_enabled': False, 'user_id': 29}, {},
-                     {'detection_email_enabled': 'false'}, {'detection_email_enabled': 1}):
+                     {'detection_email_enabled': 'false'}, {'detection_email_enabled': 1},
+                     {'single_email_enabled': True}, {'single_email_enabled': None, 'batch_email_enabled': True},
+                     {'single_email_enabled': 'false', 'batch_email_enabled': True},
+                     {'single_email_enabled': True, 'batch_email_enabled': False, 'detection_email_enabled': True}):
             self.assertEqual(self.client.put('/auth/notification-preferences', json=body).status_code, 422)
         self.registration.database.connect.assert_not_called()
 

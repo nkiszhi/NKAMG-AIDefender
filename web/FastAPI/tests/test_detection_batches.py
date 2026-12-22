@@ -248,7 +248,7 @@ class BatchStoreTests(unittest.TestCase):
         delivery = NotificationDelivery(self.tasks, recipient, smtp, settings_loader=lambda: None)
         self.assertTrue(delivery.deliver_one())
         self.assertFalse(delivery.deliver_one())
-        recipient.assert_called_once_with(17)
+        recipient.assert_called_once_with(17, is_batch=True)
         smtp.assert_called_once()
         self.assertEqual(smtp.call_args.args[1], 'owner@example.test')
         body = smtp.call_args.args[3]
