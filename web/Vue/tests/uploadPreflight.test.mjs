@@ -23,9 +23,9 @@ test('hashes empty and multi-chunk binary blobs identically to Node crypto', asy
 test('hit sends JSON only, never the original file', async () => {
   const calls = []
   const api = { post: async (...args) => { calls.push(args); return { data: { upload_required: false, status: 'completed' } } } }
-  await submitWithPreflight(options(api))
+  await submitWithPreflight({ ...options(api), csrfToken: 'session-token' })
   assert.equal(calls.length, 1)
-  assert.equal(calls[0][0], '/api/detect/preflight')
+  assert.equal(calls[0][0], '/api/detect/account/preflight')
   assert.deepEqual(calls[0][1], { sha256, filename: file.name, file_size: file.size })
   assert.equal(calls[0][1] instanceof FormData, false)
 })
@@ -34,19 +34,37 @@ test('miss uploads once with the same request ID and expected hash', async () =>
   const calls = []
   const api = { post: async (...args) => { calls.push(args); return { data: calls.length === 1
     ? { upload_required: true, sha256 } : { status: 'queued' } } } }
-  await submitWithPreflight(options(api))
+  await submitWithPreflight({ ...options(api), csrfToken: 'session-token' })
   assert.equal(calls.length, 2)
-  assert.equal(calls[1][0], '/api/detect')
+  assert.equal(calls[1][0], '/api/detect/account')
   assert.equal(calls[1][1] instanceof FormData, true)
   assert.equal(calls[0][2].headers['X-Detection-ID'], calls[1][2].headers['X-Detection-ID'])
   assert.equal(calls[1][2].headers['X-Expected-SHA256'], sha256)
+})
+
+test('account preflight and upload carry CSRF and use account routes', async () => {
+  const calls = []
+  const api = { post: async (...args) => { calls.push(args); return { data: calls.length === 1
+    ? { upload_required: true, sha256 } : { status: 'queued' } } } }
+  await submitWithPreflight({ ...options(api), csrfToken: 'session-token' })
+  assert.equal(calls[0][0], '/api/detect/account/preflight')
+  assert.equal(calls[1][0], '/api/detect/account')
+  assert.equal(calls[0][2].headers['X-CSRF-Token'], 'session-token')
+  assert.equal(calls[1][2].headers['X-CSRF-Token'], 'session-token')
+})
+
+test('account change during hashing prevents submission', async () => {
+  let calls = 0
+  const args = { ...options({ post: async () => { calls++ } }), csrfToken: 'session-token', isCurrent: () => false }
+  await assert.rejects(submitWithPreflight(args), /登录状态已变更/)
+  assert.equal(calls, 0)
 })
 
 test('lookup outage or invalid response never falls back to uploading', async () => {
   for (const fail of [true, false]) {
     let calls = 0
     const api = { post: async () => { calls++; if (fail) throw new Error('offline'); return { data: {} } } }
-    await assert.rejects(submitWithPreflight(options(api)))
+    await assert.rejects(submitWithPreflight({ ...options(api), csrfToken: 'session-token' }))
     assert.equal(calls, 1)
   }
 })
@@ -57,4 +75,16 @@ test('local hashing failure makes no server request', async () => {
   args.hashFile = async () => { throw new Error('hash failure') }
   await assert.rejects(submitWithPreflight(args))
   assert.equal(calls, 0)
+})
+
+test('anonymous upload uses guest preflight and upload with the same request ID', async () => {
+  const calls = []
+  const api = { post: async (...args) => { calls.push(args); return { data: calls.length === 1
+    ? { upload_required: true, sha256 } : { status: 'queued' } } } }
+  await submitWithPreflight(options(api))
+  assert.equal(calls[0][0], '/api/detect/preflight')
+  assert.equal(calls[1][0], '/api/detect')
+  assert.equal(calls[0][2].headers['X-Detection-ID'], calls[1][2].headers['X-Detection-ID'])
+  assert.equal(calls[1][2].headers['X-Expected-SHA256'], sha256)
+  assert.equal(calls[0][2].headers['X-CSRF-Token'], undefined)
 })

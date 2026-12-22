@@ -1,7 +1,7 @@
 <template>
   <section class="detection-stats">
     <div class="ds-heading">
-      <div class="eyebrow">DETECTION OVERVIEW</div>
+      <span class="ds-scope">平台检测记录</span>
       <button class="ds-refresh" :disabled="busy" @click="refresh">{{ busy ? '更新中…' : '刷新统计' }}</button>
     </div>
     <div v-if="error" class="ds-error" role="status">{{ error }}</div>
@@ -15,7 +15,7 @@
         <article class="ds-panel">
           <div class="ds-panel-title"><h3>检测结果分布</h3><span>含文件提交与SHA256查询</span></div>
           <div class="ds-distribution">
-            <div class="ds-ring" :style="ringStyle" role="img" :aria-label="distributionLabel"><div><strong>{{ number(snapshot.received_total) }}</strong><span>累计检测</span></div></div>
+            <div class="ds-ring"><InsightChart v-if="snapshot.received_total > 0" :option="ringOption" :label="distributionLabel" /><div class="ds-ring-center"><strong>{{ number(snapshot.received_total) }}</strong><span>累计检测</span></div></div>
             <div class="ds-legend">
               <div v-for="row in outcomes" :key="row.key"><i :style="{ background: row.color }"></i><span>{{ row.label }}</span><b>{{ number(row.count) }}</b><small>{{ percent(row.count) }}</small></div>
             </div>
@@ -38,8 +38,10 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import InsightChart from './InsightChart.vue'
+import { distributionOption } from './libraryChartOptions.js'
 
-const props = defineProps({ api: { type: Object, required: true }, baseUrl: { type: String, required: true } })
+const props = defineProps({ api: { type: Object, required: true }, baseUrl: { type: String, required: true }, theme: { type: String, default: 'dark' } })
 const snapshot = ref({ available: false })
 const busy = ref(false)
 const error = ref('')
@@ -66,16 +68,10 @@ const outcomes = computed(() => [
 ].map(row => ({ ...row, count: Number(snapshot.value[row.key] || 0) })))
 const percent = count => snapshot.value.received_total > 0 ? `${(count / snapshot.value.received_total * 100).toFixed(1)}%` : '—'
 const distributionLabel = computed(() => outcomes.value.map(row => `${row.label} ${number(row.count)} 次`).join('，'))
-const ringStyle = computed(() => {
-  let offset = 0
-  if (!snapshot.value.received_total) return { background: '#2c3855' }
-  const stops = outcomes.value.map(row => {
-    const start = offset
-    offset += row.count / snapshot.value.received_total * 100
-    return `${row.color} ${start}% ${offset}%`
-  })
-  return { background: `conic-gradient(${stops.join(',')})` }
-})
+const ringOption = computed(() => distributionOption(
+  outcomes.value.map(row => ({ name: row.label, count: row.count })),
+  outcomes.value.map(row => row.color), props.theme
+))
 async function refresh() {
   if (busy.value) return
   busy.value = true
@@ -85,7 +81,7 @@ async function refresh() {
     snapshot.value = data
     error.value = ''
   } catch {
-    error.value = '暂时无法刷新，当前保留已显示的统计。'
+    error.value = snapshot.value.available ? '暂时无法刷新，当前保留已显示的统计。' : '检测统计暂不可用，请稍后刷新。'
   } finally { busy.value = false }
 }
 onMounted(() => { void refresh(); timer = window.setInterval(refresh, 15000) })
@@ -94,32 +90,34 @@ defineExpose({ refresh })
 </script>
 
 <style scoped>
-.detection-stats { padding: 10px 0 20px; }
+.detection-stats { padding: 0 0 20px; }
+.ds-scope { color: #8493ae; font-size: 12px; }
 .ds-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin: 8px 0 24px; }
 .ds-refresh { border: 1px solid #41557f; border-radius: 7px; background: #202d48; color: #b8cbf4; padding: 7px 13px; cursor: pointer; font-size: 12px; }
 .ds-refresh:disabled { opacity: .6; cursor: wait; }
-.ds-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 15px; margin-bottom: 20px; }
-.ds-kpi { padding: 21px 22px; border: 1px solid #334361; border-radius: 12px; background: linear-gradient(125deg, #23314c, #19253d); box-shadow: inset 0 2px #789bff; }
+.ds-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; margin-bottom: 30px; padding-bottom: 28px; border-bottom: 1px solid #2b3650; }
+.ds-kpi { min-width: 0; padding-right: 12px; }
+.ds-kpi + .ds-kpi { padding-left: 24px; border-left: 1px solid #2b3650; }
 .ds-kpi > span { font-size: 13px; color: #c4d1e9; }
-.ds-kpi strong { display: block; margin: 10px 0 9px; font-size: clamp(25px, 3vw, 36px); line-height: 1.2; color: #a3bdff; font-variant-numeric: tabular-nums; letter-spacing: -.025em; }
+.ds-kpi strong { display: block; margin: 10px 0 9px; font-size: clamp(25px, 3vw, 34px); font-weight: 500; line-height: 1.2; color: #a3bdff; font-variant-numeric: tabular-nums; letter-spacing: -.025em; }
 .ds-kpi small { color: #8fa1bf; font-size: 11px; }
-.ds-kpi.red { box-shadow: inset 0 2px #ff7185; }.ds-kpi.red strong { color: #ff8b9b; }
-.ds-kpi.green { box-shadow: inset 0 2px #43d6b0; }.ds-kpi.green strong { color: #65dfbd; }
-.ds-kpi.amber { box-shadow: inset 0 2px #eabd72; }.ds-kpi.amber strong { color: #eac88c; }
-.ds-charts { display: grid; grid-template-columns: 1.25fr 1fr; gap: 18px; }
-.ds-panel { border: 1px solid #334361; border-radius: 12px; padding: 22px; background: #17233a; }
+.ds-kpi.red strong { color: #ff8b9b; }
+.ds-kpi.green strong { color: #65dfbd; }
+.ds-kpi.amber strong { color: #eac88c; }
+.ds-charts { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 40px; }
+.ds-panel { min-width: 0; padding: 0 0 18px; }
 .ds-panel-title { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 22px; }
 .ds-panel-title h3 { font-size: 14px; margin: 0; color: #dce7ff; }.ds-panel-title > span { color: #8193b2; font-size: 11px; }
 .ds-distribution { display: flex; align-items: center; gap: 24px; padding: 8px 0 16px; }
-.ds-ring { width: 190px; height: 190px; border-radius: 50%; padding: 19px; flex: 0 0 auto; transform: rotate(-.001deg); }
-.ds-ring > div { width: 100%; height: 100%; border-radius: 50%; background: #17233a; display: flex; align-items: center; justify-content: center; flex-direction: column; }
+.ds-ring { position: relative; width: 200px; height: 200px; flex: 0 0 auto; }
+.ds-ring-center { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); display: flex; align-items: center; flex-direction: column; pointer-events: none; }
 .ds-ring strong { font-size: 29px; font-variant-numeric: tabular-nums; color: #edf3ff; }.ds-ring span { margin-top: 5px; color: #8da0c0; font-size: 11px; }
 .ds-legend { flex: 1; min-width: 0; }.ds-legend > div { display: grid; grid-template-columns: 8px 1fr auto; align-items: center; gap: 10px; margin: 13px 0; }
 .ds-legend i { width: 7px; height: 7px; border-radius: 50%; }.ds-legend span { color: #b5c4df; font-size: 12px; }.ds-legend b { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }.ds-legend small { grid-column: 3; margin-top: -8px; color: #8396b8; text-align: right; font-size: 10px; }
 .ds-route { display: flex; justify-content: space-between; padding: 9px 0; border-bottom: 1px solid #293953; font-size: 12px; color: #a8bad9; }.ds-route b { color: #dbe7ff; font-size: 15px; font-variant-numeric: tabular-nums; }.ds-route small { color: #7489ac; font-size: 10px; margin-left: 6px; }
-.ds-query { margin-top: 17px; padding: 11px 15px; border-radius: 7px; background: #202e48; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; color: #b4c7eb; font-size: 12px; }.ds-query strong { font-size: 20px; }.ds-query small { font-size: 11px; font-weight: 400; }.ds-query p { flex-basis: 100%; margin: 5px 0 0; color: #8ca1c4; font-size: 11px; }
+.ds-query { margin-top: 17px; padding: 14px 0 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; color: #b4c7eb; font-size: 12px; }.ds-query strong { font-size: 20px; }.ds-query small { font-size: 11px; font-weight: 400; }.ds-query p { flex-basis: 100%; margin: 5px 0 0; color: #8ca1c4; font-size: 11px; }
 .ds-footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; border-top: 1px solid #2b3b58; padding-top: 13px; color: #8296b9; font-size: 11px; }.ds-footer button { flex-shrink: 0; }
 .ds-error { margin: 10px 0; color: #eac88c; font-size: 12px; }
-@media (max-width: 1000px) { .ds-charts { grid-template-columns: 1fr; }.ds-distribution { justify-content: center; }.ds-legend { max-width: 290px; }.ds-kpi { padding: 17px; } }
-@media (max-width: 600px) { .ds-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }.ds-heading h2 { font-size: 19px; }.ds-distribution { flex-direction: column; gap: 12px; }.ds-legend { width: 100%; }.ds-footer { align-items: flex-start; flex-direction: column; }.ds-ring { width: 170px; height: 170px; } }
+@media (max-width: 1200px) { .ds-charts { grid-template-columns: 1fr; }.ds-distribution { justify-content: center; }.ds-legend { max-width: 290px; }.ds-kpi { padding-block: 0; } }
+@media (max-width: 600px) { .ds-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }.ds-kpi + .ds-kpi { padding-left: 18px; }.ds-kpi:nth-child(3) { padding-left: 0; border-left: 0; }.ds-distribution { flex-direction: column; gap: 12px; }.ds-legend { width: 100%; }.ds-footer { align-items: flex-start; flex-direction: column; }.ds-ring { width: 170px; height: 170px; } }
 </style>

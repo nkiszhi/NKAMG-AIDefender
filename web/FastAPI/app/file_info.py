@@ -1,6 +1,7 @@
 import asyncio
 import errno
 import hashlib
+import logging
 import mimetypes
 import os
 import shutil
@@ -16,6 +17,7 @@ from .config import settings
 
 
 CHUNK_SIZE = 1024 * 1024
+logger = logging.getLogger(__name__)
 
 
 class UploadStorageFull(OSError):
@@ -65,9 +67,13 @@ def _save_upload_sync(file: UploadFile, unlimited: bool = False) -> Tuple[Path, 
         info = build_file_info(final_path, original_name=original_name, sha256_value=digest, md5_value=md5.hexdigest(), size=size)
         return final_path, info
     except BaseException as error:
-        temp_path.unlink(missing_ok=True)
-        if final_path:
-            final_path.unlink(missing_ok=True)
+        for path in (temp_path, final_path):
+            if path is None:
+                continue
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning('Upload temporary file cleanup deferred')
         if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):
             raise UploadStorageFull('服务器临时存储空间不足，请稍后重试') from error
         raise

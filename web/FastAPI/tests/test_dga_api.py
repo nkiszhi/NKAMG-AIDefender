@@ -1,7 +1,7 @@
 import asyncio
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import requests
 from fastapi import HTTPException
@@ -23,10 +23,10 @@ def result_payload(verdict=2):
 
 class DGAApiTests(unittest.TestCase):
     def call(self, upstream):
-        with patch.object(main.settings, 'dga_api_base', 'http://127.0.0.1:18023'), \
+        with patch.object(main, '_account_identity', AsyncMock(return_value={'user': {'capabilities': ['detection.url']}})), patch.object(main.settings, 'dga_api_base', 'http://127.0.0.1:18023'), \
                 patch.object(main.settings, 'dga_timeout_seconds', 120), \
                 patch('main.requests.post', side_effect=upstream) as post:
-            response = asyncio.run(main.dga_predict(main.DGAPredictRequest(input='https://example.com/path')))
+            response = asyncio.run(main._dga_predict(main.DGAPredictRequest(input='https://example.com/path')))
         post.assert_called_once_with(
             'http://127.0.0.1:18023/v1/predict',
             json={'input': 'https://example.com/path'}, timeout=(3, 120))
@@ -54,11 +54,11 @@ class DGAApiTests(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 422)
 
     def test_timeout_is_gateway_timeout(self):
-        with patch.object(main.settings, 'dga_api_base', 'http://127.0.0.1:18023'), \
+        with patch.object(main, '_account_identity', AsyncMock(return_value={'user': {'capabilities': ['detection.url']}})), patch.object(main.settings, 'dga_api_base', 'http://127.0.0.1:18023'), \
                 patch.object(main.settings, 'dga_timeout_seconds', 120), \
                 patch('main.requests.post', side_effect=requests.Timeout):
             with self.assertRaises(HTTPException) as caught:
-                asyncio.run(main.dga_predict(main.DGAPredictRequest(input='example.com')))
+                asyncio.run(main._dga_predict(main.DGAPredictRequest(input='example.com')))
         self.assertEqual(caught.exception.status_code, 504)
 
     def test_rejects_incomplete_upstream_result(self):
@@ -79,7 +79,7 @@ class DGAApiTests(unittest.TestCase):
             main.DGAPredictRequest(input='a' * 2049)
 
     def test_http_route_validates_and_proxies_json(self):
-        with patch.object(main.settings, 'dga_api_base', 'http://127.0.0.1:18023'), \
+        with patch.object(main, '_account_identity', AsyncMock(return_value={'user': {'capabilities': ['detection.url']}})), patch.object(main.settings, 'dga_api_base', 'http://127.0.0.1:18023'), \
                 patch.object(main.settings, 'dga_timeout_seconds', 120), \
                 patch('main.requests.post', return_value=SimpleNamespace(
                     status_code=200, json=lambda: result_payload(0))):

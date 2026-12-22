@@ -1,5 +1,6 @@
 """Exercise incomplete uploads without production servers or model execution."""
 import asyncio
+import hashlib
 import json
 import tempfile
 import unittest
@@ -21,9 +22,10 @@ SUFFIX = b'\r\n--boundary--\r\n'
 
 def scope(task_id='a'*32):
     return {'type':'http', 'http_version':'1.1', 'method':'POST', 'scheme':'http',
-            'path':'/api/v1/detect', 'raw_path':b'/api/v1/detect', 'query_string':b'wait_seconds=0',
+            'path':'/api/v2/detect', 'raw_path':b'/api/v2/detect', 'query_string':b'wait_seconds=0',
             'headers':[(b'content-type', b'multipart/form-data; boundary=boundary'),
-                       (b'x-detection-id', task_id.encode())],
+                       (b'x-detection-id', task_id.encode()),
+                       (b'x-expected-sha256', hashlib.sha256(bytes(make_pe())).hexdigest().encode())],
             'client':('test',123), 'server':('test',80)}
 
 
@@ -53,7 +55,9 @@ class UploadRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         patch.object(main,'_api_uploads_inflight',0)]
         for p in self.patches: p.start()
         app = FastAPI()
-        app.add_api_route('/api/v1/detect', main.api_detect, methods=['POST'])
+        app.dependency_overrides[main._api_key_identity] = lambda: {
+            'user_id': 1, 'policy': {'minute_limit': None, 'daily_limit': None, 'lifetime_limit': None}}
+        app.add_api_route('/api/v2/detect', main.key_api_detect, methods=['POST'])
         async def passthrough(request, call_next): return await call_next(request)
         app.add_middleware(BaseHTTPMiddleware, dispatch=passthrough)
         self.guard = PublicAPIGuard(app,10**7,upload_timeout=5,upload_idle_timeout=0.12)
@@ -99,7 +103,7 @@ class UploadRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(main._api_uploads_inflight,2)
                 rejected,_=await collect(self.guard,self.complete_receive(),scope('3'*32))
                 self.assertEqual(response(rejected)[0],[429])
-                self.assertEqual(dict(rejected[0]['headers'])[b'retry-after'],b'60')
+                self.assertEqual(dict(rejected[0]['headers'])[b'retry-after'],b'30')
                 finished=await asyncio.wait_for(asyncio.gather(*tasks),2)
                 for messages, request_scope in finished:
                     statuses,payload=response(messages)

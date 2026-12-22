@@ -2,7 +2,7 @@ import asyncio
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import main
 from app.detection_queue import DetectionTaskStore, QueueFull
@@ -101,15 +101,15 @@ class DetectionMetricsTests(unittest.TestCase):
         self.assertEqual(self.store.detection_summary()['received_total'], 1)
 
     def test_queries_increase_cumulative_total_without_inventing_uploads(self):
-        with patch.object(main, 'task_store', self.store):
+        with patch.object(main, '_query_identity', AsyncMock()), patch.object(main, 'task_store', self.store):
             with patch.object(main.sample_repository, 'find_malicious', return_value={'sha256': 'a' * 64, 'source': 'malicious_pe'}):
-                asyncio.run(main.sample_by_sha256('a' * 64))
+                asyncio.run(main.sample_by_sha256('a' * 64, None))
             with patch.object(main.sample_repository, 'find_malicious', return_value=None):
                 with self.assertRaises(main.HTTPException):
-                    asyncio.run(main.sample_by_sha256('b' * 64))
+                    asyncio.run(main.sample_by_sha256('b' * 64, None))
             with patch.object(main.sample_repository, 'find_malicious', side_effect=RuntimeError('offline')):
                 with self.assertRaises(main.HTTPException):
-                    asyncio.run(main.sample_by_sha256('c' * 64))
+                    asyncio.run(main.sample_by_sha256('c' * 64, None))
         stats = self.store.detection_summary()
         self.assertEqual(stats['received_total'], 3)
         self.assertEqual(stats['upload_total'], 0)
@@ -130,8 +130,8 @@ class DetectionMetricsTests(unittest.TestCase):
 
     def test_api_exposes_aggregate_only(self):
         self.store.record_direct_result('private-id', self.result('恶意'))
-        with patch.object(main, 'task_store', self.store):
-            stats = asyncio.run(main.detection_stats())
+        with patch.object(main, '_query_identity', AsyncMock()), patch.object(main, 'task_store', self.store):
+            stats = asyncio.run(main.detection_stats({'user': {'role': 'admin'}}))
         self.assertEqual(stats['received_total'], 1)
         self.assertNotIn('private-id', str(stats))
         self.assertNotIn('a' * 64, str(stats))
@@ -175,7 +175,7 @@ class DetectionMetricsTests(unittest.TestCase):
             return {'sha256': 'a' * 64, 'source': 'malicious_pe', 'detection_status': 'completed'}
         with patch.object(main, 'task_store', self.store), \
              patch.object(main.sample_repository, 'find_by_hash', side_effect=lookup):
-            result = asyncio.run(main.search_sample_hash('A' * 64))
+            result = asyncio.run(main._search_sample_hash('A' * 64))
         self.assertEqual(result['verdict'], 'Malicious')
         with self.store._connect() as connection:
             rows = connection.execute('SELECT * FROM hash_query_metrics').fetchall()

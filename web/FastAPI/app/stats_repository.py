@@ -12,11 +12,12 @@ class StatsRepository:
 
     def _connect(self, database: str):
         import pymysql
+        replica = getattr(self.settings, "stats_replica_user", "")
         return pymysql.connect(
-            host=self.settings.mysql_host,
-            port=self.settings.mysql_port,
-            user=self.settings.mysql_user,
-            password=self.settings.mysql_passwd,
+            host="127.0.0.1" if replica else self.settings.mysql_host,
+            port=self.settings.stats_replica_port if replica else self.settings.mysql_port,
+            user=replica or self.settings.mysql_user,
+            password=self.settings.stats_replica_password if replica else self.settings.mysql_passwd,
             database=database,
             charset="utf8mb4",
             connect_timeout=5,
@@ -39,22 +40,30 @@ class StatsRepository:
         return result
 
     def refresh(self) -> dict[str, Any]:
-        if not (self.settings.mysql_host and self.settings.mysql_user and self.settings.mysql_passwd):
+        replica = getattr(self.settings, "stats_replica_user", "")
+        if replica and not self.settings.stats_replica_password:
+            return {"available": False, "reason": "统计只读连接未配置", "updated_at": None}
+        if not replica and not (self.settings.mysql_host and self.settings.mysql_user and self.settings.mysql_passwd):
             return {"available": False, "reason": "MySQL未配置", "updated_at": None}
         result = {"available": True, "updated_at": datetime.now().isoformat(timespec="seconds"), "samples": {}, "domains": {}}
         try:
             with self._connect(self.settings.mysql_stats_db) as conn:
                 with conn.cursor() as cur:
+                    if replica:
+                        cur.execute("START TRANSACTION READ ONLY")
                     result["samples"] = self._sample_stats(cur)
             with self._connect(self.settings.mysql_domain_db) as conn:
                 with conn.cursor() as cur:
+                    if replica:
+                        cur.execute("START TRANSACTION READ ONLY")
                     result["domains"] = self._domain_stats(cur)
         except Exception as error:
-            logger.warning("读取MySQL统计失败: %s", error)
-            return {"available": False, "reason": f"MySQL统计读取失败: {error}", "updated_at": None}
+            logger.warning("读取MySQL统计失败: %s", type(error).__name__)
+            return {"available": False, "reason": "MySQL统计暂不可用", "updated_at": None}
         return result
 
     def _sample_stats(self, cur) -> dict[str, Any]:
+        strict = bool(getattr(self.settings, "stats_replica_user", ""))
         data = {"malicious_total": 0, "benign_total": 0, "monthly": [], "category": [], "platform": [], "family": [], "filetype": []}
         totals = {
             "malicious_total": "SELECT COALESCE(SUM(total_samples),0) AS value FROM sample_total_stats WHERE sample_class='malicious'",
@@ -65,6 +74,8 @@ class StatsRepository:
                 cur.execute(sql)
                 data[key] = int((cur.fetchone() or {}).get("value") or 0)
             except Exception:
+                if strict:
+                    raise
                 logger.debug("样本总量统计不可用: %s", key, exc_info=True)
         for field in ("category", "platform", "family", "filetype"):
             try:
@@ -72,16 +83,20 @@ class StatsRepository:
                 cur.execute(sql)
                 data[field] = self._top(cur.fetchall(), field)
             except Exception:
+                if strict:
+                    raise
                 logger.debug("样本分类统计不可用: %s", field, exc_info=True)
         try:
             cur.execute("SELECT CONCAT(year, '-', LPAD(month, 2, '0')) AS name, SUM(total_samples) AS count FROM sample_monthly_stats WHERE sample_class='malicious' GROUP BY year, month ORDER BY year DESC, month DESC LIMIT 12")
             data["monthly"] = self._top(cur.fetchall(), "name")[::-1]
         except Exception:
+            if strict:
+                raise
             logger.debug("样本月度统计不可用", exc_info=True)
         return data
 
     def _domain_stats(self, cur) -> dict[str, Any]:
-        if getattr(self.settings, 'domain_stats_mode', 'legacy') == 'snapshot':
+        if getattr(self.settings, 'stats_replica_user', '') or getattr(self.settings, 'domain_stats_mode', 'legacy') == 'snapshot':
             cur.execute("SELECT schema_version,payload FROM web_display_snapshot WHERE snapshot_key='url_dashboard'")
             row = cur.fetchone()
             if not row or row['schema_version'] != 1:

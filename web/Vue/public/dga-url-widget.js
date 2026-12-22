@@ -26,15 +26,15 @@
       const description = panel.querySelector('p')
       if (!description) return false
       panel.dataset.dgaReady = 'true'
-      description.textContent = '分析 URL 中域名的 DGA 特征，不会访问网站或跟随跳转。'
+      description.textContent = '分析 URL 主机名的 DGA 特征，不会访问网站或跟随跳转。'
       panel.querySelector('.development-note')?.remove()
     } else {
       const uploadPanel = document.querySelector('.upload-zone')
       if (!uploadPanel) return false
       panel = document.createElement('section')
       panel.className = 'dga-url-widget-panel'
-      panel.setAttribute('aria-label', 'URL域名检测')
-      panel.innerHTML = '<div class="eyebrow">URL / DOMAIN ANALYSIS</div><h2>URL 域名检测</h2><p>分析 URL 中域名的 DGA 特征，不会访问网站或跟随跳转。</p>'
+      panel.setAttribute('aria-label', 'URL DGA 检测')
+      panel.innerHTML = '<h2>URL DGA 检测</h2><p>分析 URL 主机名的 DGA 特征，不会访问网站或跟随跳转。</p>'
       uploadPanel.insertAdjacentElement('afterend', panel)
       panel.dataset.dgaReady = 'true'
     }
@@ -50,7 +50,7 @@
     const button = document.createElement('button')
     button.type = 'submit'
     button.className = 'dga-url-widget-button'
-    button.textContent = '检测 URL'
+    button.textContent = '开始检测'
     form.append(input, button)
 
     const status = document.createElement('div')
@@ -101,9 +101,14 @@
 
       try {
         if (typeof window.nkamgSecureFetch !== 'function') throw new Error('加密传输客户端尚未初始化')
+        const sessionResponse = await fetch('/auth/me', { credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
+        const session = await sessionResponse.json().catch(() => ({}))
+        if (!sessionResponse.ok && sessionResponse.status !== 401) throw new Error('账号状态暂不可用，请稍后重试')
+        const headers = { 'Content-Type': 'application/json' }
+        if (sessionResponse.ok && session.csrf_token) headers['X-CSRF-Token'] = session.csrf_token
         const response = await window.nkamgSecureFetch('/api-backend/dga/predict', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ input: value }),
           signal: controller.signal
         })
@@ -129,7 +134,7 @@
 
   function renderResult(container, data) {
     const verdict = Number(data.verdict)
-    const label = verdict === 0 ? '安全' : verdict === 1 ? '恶意' : verdict === 2 ? '可疑' : ''
+    const label = verdict === 0 ? '未检出 DGA 特征' : verdict === 1 ? '检出 DGA 特征' : verdict === 2 ? '疑似 DGA' : ''
     const state = verdict === 0 ? 'safe' : verdict === 1 ? 'malicious' : 'suspicious'
     if (!label || !Array.isArray(data.models) || data.models.length !== 10) {
       throw new Error('DGA检测结果不完整，请稍后重试')
@@ -147,18 +152,19 @@
     summary.className = 'dga-url-widget-result-summary'
     const eyebrow = document.createElement('span')
     eyebrow.className = 'dga-url-widget-result-eyebrow'
-    eyebrow.textContent = 'DGA · 10 MODEL ENSEMBLE'
+    eyebrow.textContent = 'DGA 综合判定'
     const title = document.createElement('strong')
-    title.textContent = `十模型综合判定 · ${label}`
+    title.textContent = label
     const domain = document.createElement('span')
     domain.className = 'dga-url-widget-domain'
     domain.textContent = String(data.hostname || '')
     const explanation = document.createElement('span')
     explanation.className = 'dga-url-widget-explanation'
-    explanation.textContent = verdict === 0
-      ? '当前模型未识别出明显的 DGA 特征'
-      : verdict === 1 ? '模型判断该域名具有恶意或 DGA 特征' : '模型证据不足或结果存在分歧，建议进一步核查'
-    summary.append(eyebrow, title, domain, explanation)
+    summary.append(eyebrow, title, domain)
+    if (verdict === 2) {
+      explanation.textContent = '模型证据不足或结果存在分歧，建议进一步核查'
+      summary.append(explanation)
+    }
 
     const metrics = document.createElement('div')
     metrics.className = 'dga-url-widget-metrics'
@@ -206,7 +212,7 @@
     for (const [index, model] of data.models.entries()) {
       const modelVerdict = Number(model.verdict)
       const modelState = modelVerdict === 0 ? 'safe' : modelVerdict === 1 ? 'malicious' : modelVerdict === 2 ? 'suspicious' : 'unknown'
-      const modelLabel = modelVerdict === 0 ? '安全' : modelVerdict === 1 ? '恶意' : modelVerdict === 2 ? '可疑' : '未知'
+      const modelLabel = modelVerdict === 0 ? '未检出 DGA' : modelVerdict === 1 ? '检出 DGA' : modelVerdict === 2 ? '疑似 DGA' : '未知'
       const row = document.createElement('tr')
       row.className = `is-${modelState}`
       const numberCell = document.createElement('td')

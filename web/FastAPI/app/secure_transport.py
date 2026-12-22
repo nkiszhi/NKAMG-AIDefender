@@ -28,7 +28,9 @@ METADATA_NONCE_HEADER = b"x-nkamg-encrypted-metadata-nonce"
 MARKER_HEADER = b"x-nkamg-encrypted"
 RESPONSE_NONCE_HEADER = b"x-nkamg-response-nonce"
 RESPONSE_TAG_HEADER = b"x-nkamg-response-tag"
-SENSITIVE_HEADERS = (b"x-detection-id", b"x-expected-sha256", b"x-client-id")
+SENSITIVE_HEADERS = (
+    b"x-detection-id", b"x-expected-sha256", b"x-client-id", b"x-csrf-token", b"authorization",
+)
 CHUNK_SIZE = 1024 * 1024
 TAG_SIZE = 16
 
