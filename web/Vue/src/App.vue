@@ -559,15 +559,15 @@
             </el-tag>
             <el-tag v-if="uploadResult.hash_search" :type="uploadResult.database_hit ? 'danger' : 'info'">{{ uploadResult.database_hit ? '判断恶意' : uploadResult.record_found ? '已有检测结果' : '查询未命中 · 不代表安全' }}</el-tag>
             <el-tag v-if="uploadResult.awaiting_replication" type="warning">检测结果等待同步</el-tag>
-            <el-tag v-else-if="uploadResult.database_hit" type="danger">判断恶意</el-tag>
-            <el-tag v-else-if="uploadResult.is_pe && uploadResult.record_found" type="info">已有检测结果</el-tag>
+            <el-tag v-if="!uploadResult.hash_search && uploadResult.database_hit" type="danger">判断恶意</el-tag>
+            <el-tag v-if="!uploadResult.hash_search && uploadResult.is_pe && uploadResult.record_found" type="info">已有检测结果</el-tag>
             <el-tag v-else-if="uploadResult.is_pe && uploadResult.partial" type="info">待分析结果</el-tag>
             <el-tag v-if="!isModelReport && ensembleResult && ['Malicious', 'Benign'].includes(ensembleResult.result)" :type="ensembleResult.result === 'Malicious' ? 'danger' : 'success'">
               {{ uploadResult.database_hit ? `CoDefender：${ensembleLabel}` : ensembleLabel }}
             </el-tag>
           </div>
         </div>
-        <div class="result-head-file-summary" aria-label="检测样本基础信息">
+        <div v-if="portalUser" class="result-head-file-summary" aria-label="检测样本基础信息">
           <div class="result-head-file-primary">
             <div><span>文件名</span><b>{{ uploadResult.filename || uploadResult.query_hash || '-' }}</b></div>
             <div><span>SHA256</span><b class="mono">{{ uploadResult.sha256 || uploadResult.query_hash || '-' }}</b></div>
