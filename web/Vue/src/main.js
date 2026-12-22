@@ -15,6 +15,7 @@ import 'element-plus/es/components/tag/style/css'
 import 'element-plus/es/components/message/style/css'
 import App from './App.vue'
 import './styles.css'
+import './mobileResponsive.css'
 
 const app = createApp(App)
 for (const component of [ElButton, ElCollapse, ElCollapseItem, ElDescriptions,
