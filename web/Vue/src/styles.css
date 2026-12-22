@@ -901,12 +901,14 @@ button, input { font: inherit; }
 .ai-message-content b { color:#c7d5ee; font-size:10px; }
 .ai-message-content p { margin:6px 0 0; color:#d1dbea; font-size:11px; line-height:1.75; white-space:pre-wrap; }
 .ai-message-content small { display:block; margin-top:8px; color:#7e8da8; font-size:9px; }
-.ai-assistant-dialog,.ai-message-list { scrollbar-color: #526b96 rgba(10,18,32,.72); scrollbar-width: thin; color-scheme: dark; }
-.ai-assistant-dialog::-webkit-scrollbar,.ai-message-list::-webkit-scrollbar { width: 9px; height: 9px; }
-.ai-assistant-dialog::-webkit-scrollbar-track,.ai-message-list::-webkit-scrollbar-track { background: rgba(10,18,32,.72); border-radius: 10px; }
-.ai-assistant-dialog::-webkit-scrollbar-thumb,.ai-message-list::-webkit-scrollbar-thumb { background: #526b96; border: 2px solid rgba(10,18,32,.72); border-radius: 10px; }
-.ai-assistant-dialog::-webkit-scrollbar-thumb:hover,.ai-message-list::-webkit-scrollbar-thumb:hover { background: #718bc0; }
-.ai-assistant-dialog::-webkit-scrollbar-corner,.ai-message-list::-webkit-scrollbar-corner { background: rgba(10,18,32,.72); }
+.ai-assistant-dialog,.ai-message-list,.ai-evidence { scrollbar-color: #526b96 #101a2b; scrollbar-width: thin; color-scheme: dark; }
+.ai-assistant-dialog::-webkit-scrollbar,.ai-message-list::-webkit-scrollbar,.ai-evidence::-webkit-scrollbar { width: 9px; height: 9px; }
+.ai-assistant-dialog::-webkit-scrollbar-track,.ai-message-list::-webkit-scrollbar-track,.ai-evidence::-webkit-scrollbar-track { background: #101a2b; border-radius: 10px; }
+.ai-assistant-dialog::-webkit-scrollbar-thumb,.ai-message-list::-webkit-scrollbar-thumb,.ai-evidence::-webkit-scrollbar-thumb { background: #526b96; border: 2px solid #101a2b; border-radius: 10px; }
+.ai-assistant-dialog::-webkit-scrollbar-thumb:hover,.ai-message-list::-webkit-scrollbar-thumb:hover,.ai-evidence::-webkit-scrollbar-thumb:hover { background: #718bc0; }
+.ai-assistant-dialog::-webkit-scrollbar-button,.ai-message-list::-webkit-scrollbar-button,.ai-evidence::-webkit-scrollbar-button { display:none; width:0; height:0; background:transparent; }
+.ai-assistant-dialog::-webkit-scrollbar-corner,.ai-message-list::-webkit-scrollbar-corner,.ai-evidence::-webkit-scrollbar-corner { background: #101a2b; }
+.ai-assistant-dialog::-webkit-resizer,.ai-message-list::-webkit-resizer,.ai-evidence::-webkit-resizer { background: #101a2b; }
 .ai-composer { padding:9px 11px 8px; border:1px solid rgba(105,128,175,.38); border-radius:9px; background:rgba(12,21,37,.8); }
 .ai-composer:focus-within { border-color:rgba(119,157,234,.7); box-shadow:0 0 0 2px rgba(82,117,187,.1); }
 .ai-composer textarea { display:block; width:100%; min-height:43px; resize:vertical; border:0; outline:0; color:#e0e8f6; background:transparent; font:inherit; font-size:11px; line-height:1.6; }
