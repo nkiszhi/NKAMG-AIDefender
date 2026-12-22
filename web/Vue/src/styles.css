@@ -896,11 +896,17 @@ button, input { font: inherit; }
 .ai-message.user { align-self:flex-end; flex-direction:row-reverse; }
 .ai-message-avatar { display:grid; width:29px; height:29px; flex:0 0 29px; place-items:center; border:1px solid rgba(123,148,198,.28); border-radius:9px; color:#bfd0f3; background:rgba(67,91,143,.26); font-size:11px; }
 .ai-message.user .ai-message-avatar { color:#e1e9fa; background:rgba(76,95,134,.33); }
-.ai-message-content { padding:9px 12px; border:1px solid rgba(94,113,150,.24); border-radius:4px 10px 10px; background:rgba(34,47,71,.62); }
+.ai-message-content { min-width:0; padding:9px 12px; border:1px solid rgba(94,113,150,.24); border-radius:4px 10px 10px; background:rgba(34,47,71,.62); overflow-wrap:anywhere; }
 .ai-message.user .ai-message-content { border-radius:10px 4px 10px 10px; background:rgba(55,73,109,.48); }
 .ai-message-content b { color:#c7d5ee; font-size:10px; }
 .ai-message-content p { margin:6px 0 0; color:#d1dbea; font-size:11px; line-height:1.75; white-space:pre-wrap; }
 .ai-message-content small { display:block; margin-top:8px; color:#7e8da8; font-size:9px; }
+.ai-assistant-dialog,.ai-message-list { scrollbar-color: #526b96 rgba(10,18,32,.72); scrollbar-width: thin; color-scheme: dark; }
+.ai-assistant-dialog::-webkit-scrollbar,.ai-message-list::-webkit-scrollbar { width: 9px; height: 9px; }
+.ai-assistant-dialog::-webkit-scrollbar-track,.ai-message-list::-webkit-scrollbar-track { background: rgba(10,18,32,.72); border-radius: 10px; }
+.ai-assistant-dialog::-webkit-scrollbar-thumb,.ai-message-list::-webkit-scrollbar-thumb { background: #526b96; border: 2px solid rgba(10,18,32,.72); border-radius: 10px; }
+.ai-assistant-dialog::-webkit-scrollbar-thumb:hover,.ai-message-list::-webkit-scrollbar-thumb:hover { background: #718bc0; }
+.ai-assistant-dialog::-webkit-scrollbar-corner,.ai-message-list::-webkit-scrollbar-corner { background: rgba(10,18,32,.72); }
 .ai-composer { padding:9px 11px 8px; border:1px solid rgba(105,128,175,.38); border-radius:9px; background:rgba(12,21,37,.8); }
 .ai-composer:focus-within { border-color:rgba(119,157,234,.7); box-shadow:0 0 0 2px rgba(82,117,187,.1); }
 .ai-composer textarea { display:block; width:100%; min-height:43px; resize:vertical; border:0; outline:0; color:#e0e8f6; background:transparent; font:inherit; font-size:11px; line-height:1.6; }
