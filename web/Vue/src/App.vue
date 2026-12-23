@@ -612,7 +612,7 @@
 
       <div v-show="showSection === 'fileInfo'" class="panel">
         <div v-if="uploadResult.hash_search" class="database-hit" :class="`hash-result-${uploadResult.verdict.toLowerCase()}`">
-          <strong>{{ uploadResult.database_hit ? '判断恶意' : `查询未命中，不代表安全 · ${uploadResult.reason}` }}</strong>
+          <strong>{{ uploadResult.database_hit ? '判断恶意' : uploadResult.record_found ? (uploadResult.reason || '已读取检测结果') : `查询未命中，不代表安全 · ${uploadResult.reason}` }}</strong>
           <span class="mono break-text">{{ uploadResult.hash_type.toUpperCase() }}：{{ uploadResult.query_hash }}</span>
         </div>
         <div v-else-if="!uploadResult.is_pe" class="detection-warning">
@@ -1080,13 +1080,13 @@ const vendorRingStyle = computed(() => {
   const total = Number(vendorTotal.value)
   const malicious = Number(sampleReportStats.value.malicious ?? NaN)
   const clean = (Number(sampleReportStats.value.undetected) || 0) + (Number(sampleReportStats.value.harmless) || 0)
-  if (!total || !Number.isFinite(malicious)) return { background: '#34435e', color: '#99abc9' }
+  if (!total || !Number.isFinite(malicious)) return { background: 'var(--sample-ring-track, #34435e)', color: 'var(--sample-ring-muted, #99abc9)' }
   if (malicious > 0) {
     const red = Math.min(malicious / total * 100, 100)
-    return { background: `conic-gradient(#ff6677 0% ${red}%, #34435e ${red}% 100%)`, color: '#ff6677' }
+    return { background: `conic-gradient(var(--sample-ring-danger, #ff6677) 0% ${red}%, var(--sample-ring-track, #34435e) ${red}% 100%)`, color: 'var(--sample-ring-danger, #ff6677)' }
   }
-  if (clean > 0) return { background: '#61c6a9', color: '#61c6a9' }
-  return { background: '#34435e', color: '#99abc9' }
+  if (clean > 0) return { background: 'var(--sample-ring-safe, #61c6a9)', color: 'var(--sample-ring-safe, #61c6a9)' }
+  return { background: 'var(--sample-ring-track, #34435e)', color: 'var(--sample-ring-muted, #99abc9)' }
 })
 watch(() => sampleDetail.value?.sample?.sha256, async (sha256, previous, onCleanup) => {
   sampleCommunityTotal.value = null
@@ -2805,4 +2805,5 @@ function modelScoreCardStyle(score) {
   return {}
 }
 </script>
+
 
