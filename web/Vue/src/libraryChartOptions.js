@@ -27,7 +27,7 @@ export function monthlyTrendOption(rows, label) {
       splitLine: { lineStyle: { color: 'rgba(136,155,193,0.12)', type: 'dashed' } }
     },
     series: [{
-      name: label, type: 'line', smooth: 0.25, showSymbol: false, symbolSize: 7,
+      name: label, type: 'line', smooth: 0.25, showSymbol: true, showAllSymbol: true, symbol: 'circle', symbolSize: 6,
       data: rows.map(row => row.count), lineStyle: { color: '#829ff6', width: 2.5 },
       itemStyle: { color: '#a7bcff', borderColor: '#617fc8', borderWidth: 3 },
       areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1,

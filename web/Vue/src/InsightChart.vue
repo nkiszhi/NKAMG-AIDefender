@@ -32,4 +32,9 @@ onUnmounted(() => {
 
 <style scoped>
 .insight-chart { width: 100%; height: 100%; min-width: 0; }
+/* Cancel desktop guest zoom so ECharts and pointer coordinates share one scale. */
+@media (min-width: 1200px) {
+  :global(#app:not(:has(.portal-mode)) .library-insights .insight-chart) { zoom: 1.25; }
+  :global(#app:not(:has(.portal-mode)) .library-trend > .insight-chart) { height: 188px; }
+}
 </style>

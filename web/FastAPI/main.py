@@ -458,7 +458,7 @@ async def public_stats() -> dict:
         "updated_at": snapshot.get("updated_at"),
         "samples": {
             key: samples[key]
-            for key in ("malicious_total", "benign_total", "monthly", "category", "platform", "family", "filetype")
+            for key in ("malicious_total", "benign_total", "monthly", "category", "platform", "family", "filetype", "distribution_totals")
             if key in samples
         },
         "domains": {key: domains[key] for key in ("total", "monthly", "source", "category") if key in domains},

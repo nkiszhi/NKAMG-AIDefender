@@ -34,7 +34,7 @@
           <template v-if="distributionTotal">
             <div class="library-ring-wrap">
               <InsightChart :option="ringOption" :label="distributionDescription" />
-              <div class="library-ring-center"><strong>{{ compactNumber(distributionTotal) }}</strong><span>所示{{ selectedGroup.key === 'source' ? '来源' : '分类' }}合计</span></div>
+              <div class="library-ring-center"><strong>{{ compactNumber(distributionTotal) }}</strong><span>{{ !isDomain && hasCompleteTotal ? '有效记录总数' : '所示分类合计' }}</span></div>
             </div>
             <div class="library-details">
               <div class="library-detail-heading"><span>{{ selectedGroup.label }}</span><span>记录数 / 占比</span></div>
@@ -45,7 +45,7 @@
                   <b>{{ number(row.count) }}</b><small>{{ share(row.count) }}%</small>
                 </li>
               </ul>
-              <p class="library-chart-note">占比按当前列示{{ selectedGroup.key === 'source' ? '来源' : '分类' }}记录计算</p>
+              <p class="library-chart-note">{{ distributionNote }}</p>
             </div>
           </template>
           <div v-else class="library-empty">暂无{{ selectedGroup.label }}统计</div>
@@ -59,7 +59,7 @@
 <script setup>
 import { computed, ref, useId, watch } from 'vue'
 import InsightChart from './InsightChart.vue'
-import { sortedStats, visibleDomainSources } from './libraryStats.js'
+import { sortedStats, visibleDomainSources, withOtherStats } from './libraryStats.js'
 import { chartColors, compactNumber, distributionOption, monthlyTrendOption } from './libraryChartOptions.js'
 
 const props = defineProps({ stats: { type: Object, required: true }, mode: { type: String, default: 'samples' }, embedded: Boolean, theme: { type: String, default: 'dark' } })
@@ -85,7 +85,8 @@ const groups = computed(() => (isDomain.value
   : [{ key: 'category', label: '威胁类别' }, { key: 'family', label: '恶意家族' },
     { key: 'platform', label: '目标平台' }, { key: 'filetype', label: '文件类型' }])
   .map(group => ({ ...group, rows: group.key === 'source'
-    ? visibleDomainSources(data.value.source) : sortedStats(data.value[group.key]) })))
+    ? visibleDomainSources(data.value.source) : isDomain.value ? sortedStats(data.value[group.key])
+      : withOtherStats(data.value[group.key], data.value.distribution_totals?.[group.key]) })))
 const selectedGroup = computed(() => groups.value.find(group => group.key === activeGroup.value) || groups.value[0])
 const distributionTotal = computed(() => selectedGroup.value.rows.reduce((sum, row) => sum + Number(row.count || 0), 0))
 const share = count => (Number(count || 0) / distributionTotal.value * 100).toFixed(1)
@@ -93,6 +94,11 @@ const trendOption = computed(() => monthlyTrendOption(monthly.value, isDomain.va
 const ringOption = computed(() => distributionOption(selectedGroup.value.rows, chartColors, props.theme))
 const trendDescription = computed(() => monthly.value.map(row => `${row.name} ${number(row.count)}`).join('，'))
 const distributionDescription = computed(() => selectedGroup.value.rows.map(row => `${row.name} ${number(row.count)}`).join('，'))
+const hasCompleteTotal = computed(() => Number.isFinite(data.value.distribution_totals?.[selectedGroup.value.key]))
+const distributionNote = computed(() => !isDomain.value && hasCompleteTotal.value
+  ? `按有名称的有效记录计算占比，展示前10名，其余合并为“其他”；空白及未知记录不计入。`
+  : '占比按当前列示记录计算')
+
 
 function moveTab(event, key) {
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return

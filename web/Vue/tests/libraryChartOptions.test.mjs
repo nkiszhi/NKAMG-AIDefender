@@ -8,6 +8,10 @@ test('monthly chart preserves each month and exact counts including zero', () =>
   assert.deepEqual(option.xAxis.data, ['2026-11', '2026-12'])
   assert.deepEqual(option.series[0].data, [12345, 0])
   assert.equal(option.series[0].name, '恶意样本')
+  assert.equal(option.series[0].showSymbol, true)
+  assert.equal(option.series[0].showAllSymbol, true)
+  assert.equal(option.series[0].symbol, 'circle')
+  assert.equal(option.series[0].symbolSize, 6)
   assert.equal(option.tooltip.valueFormatter(12345), '12,345')
 })
 

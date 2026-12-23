@@ -64,7 +64,7 @@ class StatsRepository:
 
     def _sample_stats(self, cur) -> dict[str, Any]:
         strict = bool(getattr(self.settings, "stats_replica_user", ""))
-        data = {"malicious_total": 0, "benign_total": 0, "monthly": [], "category": [], "platform": [], "family": [], "filetype": []}
+        data = {"malicious_total": 0, "benign_total": 0, "monthly": [], "distribution_totals": {}, "category": [], "platform": [], "family": [], "filetype": []}
         totals = {
             "malicious_total": "SELECT COALESCE(SUM(total_samples),0) AS value FROM sample_total_stats WHERE sample_class='malicious'",
             "benign_total": "SELECT COALESCE(SUM(total_samples),0) AS value FROM sample_total_stats WHERE sample_class='benign'",
@@ -79,9 +79,15 @@ class StatsRepository:
                 logger.debug("样本总量统计不可用: %s", key, exc_info=True)
         for field in ("category", "platform", "family", "filetype"):
             try:
-                sql = f"SELECT `{field}`, SUM(total_samples) AS count FROM `sample_{field}_stats` WHERE sample_class='malicious' GROUP BY `{field}` ORDER BY count DESC LIMIT 10"
-                cur.execute(sql)
-                data[field] = self._top(cur.fetchall(), field)
+                # Apply the same named-record filter to the total and the ranking.
+                name = f"TRIM(REPLACE(REPLACE(`{field}`, CHAR(34), ''), CHAR(39), ''))"
+                valid = f"{name} <> '' AND UPPER({name}) NOT IN ('UNKNOWN','UN知','N/A','NA','NULL','NONE','-')"
+                where = f"sample_class='malicious' AND {valid}"
+                cur.execute(f"SELECT COALESCE(SUM(total_samples),0) AS value FROM `sample_{field}_stats` WHERE {where}")
+                total = int((cur.fetchone() or {}).get("value") or 0)
+                cur.execute(f"SELECT {name} AS `{field}`, SUM(total_samples) AS count FROM `sample_{field}_stats` WHERE {where} GROUP BY {name} ORDER BY count DESC, `{field}` ASC LIMIT 10")
+                data[field] = [{"name": str(row[field]), "count": int(row["count"] or 0)} for row in cur.fetchall()]
+                data["distribution_totals"][field] = total
             except Exception:
                 if strict:
                     raise
