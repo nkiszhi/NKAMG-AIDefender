@@ -86,8 +86,14 @@ class AccountDetectionAccessTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as folder:
             store = DetectionTaskStore(Path(folder) / 'tasks.sqlite3', 3600)
             body = main.UploadPreflight(sha256='b' * 64, filename='sample.exe', file_size=4)
+            current_record = {
+                'sha256': 'b' * 64, 'source': 'malicious_pe',
+                'model_version': main.settings.model_revision, 'detection_status': 'completed',
+                'codefender_result': {'result': 'Malicious'},
+                **{name: {'result': 'Malicious'} for name in main.DEFAULT_MODEL_NAMES},
+            }
             with patch.object(main, 'task_store', store), \
-                 patch.object(main.sample_repository, 'find_malicious', return_value={'sha256': 'b' * 64, 'source': 'malicious_pe'}):
+                 patch.object(main.sample_repository, 'find_malicious', return_value=current_record):
                 result = await main._upload_preflight(body, 'a' * 32, 17)
                 repeated = await main._upload_preflight(body, 'a' * 32, 17)
                 with self.assertRaises(HTTPException) as denied:

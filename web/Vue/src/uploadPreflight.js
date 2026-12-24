@@ -17,7 +17,8 @@ export async function submitWithPreflight({ file, api, baseUrl, requestId, hashF
   onPhase('uploading')
   const formData = new FormData()
   formData.append('file', file)
-  return api.post(`${baseUrl}${endpoint}${forceModels ? '?force_models=true' : ''}`, formData, {
+  const shouldForceModels = forceModels || preflight.data?.force_models === true
+  return api.post(`${baseUrl}${endpoint}${shouldForceModels ? '?force_models=true' : ''}`, formData, {
     headers: { ...authHeaders, 'X-Detection-ID': requestId, 'X-Expected-SHA256': sha256 }, signal
   })
 }

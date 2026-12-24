@@ -32,8 +32,18 @@ class BrowserPreflightTests(unittest.TestCase):
         return asyncio.run(main._upload_preflight(
             main.UploadPreflight(sha256=sha, filename='sample.exe', file_size=4), task_id, 17))
 
+    @staticmethod
+    def current_record(sha=SHA):
+        return {
+            'sha256': sha, 'source': 'malicious_pe',
+            'model_version': main.settings.model_revision,
+            'detection_status': 'completed',
+            'codefender_result': {'result': 'Malicious'},
+            **{name: {'result': 'Malicious'} for name in main.DEFAULT_MODEL_NAMES},
+        }
+
     def test_hit_has_no_upload_or_model_and_retry_counts_once(self):
-        with patch.object(main.sample_repository, 'find_malicious', return_value={'sha256': SHA, 'source': 'malicious_pe'}) as find, \
+        with patch.object(main.sample_repository, 'find_malicious', return_value=self.current_record()) as find, \
              patch.object(main, 'save_upload') as save, patch.object(main, 'scan_file') as scan:
             result = self.preflight()
             repeat = self.preflight(sha=SHA.upper())
@@ -46,7 +56,7 @@ class BrowserPreflightTests(unittest.TestCase):
         self.assertEqual(find.call_count, 1)
         save.assert_not_called(); scan.assert_not_called()
         stats = self.store.detection_summary()
-        self.assertEqual((stats['received_total'], stats['malicious_total'], stats['query_total']), (1, 1, 0))
+        self.assertEqual((stats['received_total'], stats['malicious_total'], stats['query_total']), (1, 0, 0))
 
     def test_miss_prechecks_are_not_counted_twice_before_upload(self):
         with patch.object(main.sample_repository, 'find_malicious', return_value=None):
@@ -62,6 +72,16 @@ class BrowserPreflightTests(unittest.TestCase):
         self.assertEqual(result['status'], 'queued')
         stats = self.store.detection_summary()
         self.assertEqual((stats['received_total'],stats['in_progress_total'],stats['query_total']), (1,1,0))
+
+    def test_old_model_record_requires_current_revision_upload(self):
+        old = self.current_record()
+        old['model_version'] = 'CoDefenderC3-v3'
+        with patch.object(main.sample_repository, 'find_malicious', return_value=old):
+            result = self.preflight()
+        self.assertTrue(result['upload_required'])
+        self.assertTrue(result['force_models'])
+        self.assertIn('当前模型版本', result['reason'])
+        self.assertIsNone(self.store.get(ID))
 
     def test_mismatch_deletes_only_upload_and_never_queries_or_queues(self):
         sample = self.root/'upload'; sample.write_bytes(b'test')
@@ -81,7 +101,7 @@ class BrowserPreflightTests(unittest.TestCase):
         self.assertEqual(self.store.detection_summary()['received_total'], 0)
 
     def test_same_request_cannot_be_reused_for_another_hash(self):
-        with patch.object(main.sample_repository, 'find_malicious', return_value={'sha256': SHA}): self.preflight()
+        with patch.object(main.sample_repository, 'find_malicious', return_value=self.current_record()): self.preflight()
         with self.assertRaises(main.HTTPException) as caught: self.preflight('c'*64)
         self.assertEqual(caught.exception.status_code, 409)
         with self.assertRaises(main.HTTPException) as caught:
@@ -89,7 +109,7 @@ class BrowserPreflightTests(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 409)
 
     def test_account_result_survives_cleanup_without_recounting(self):
-        with patch.object(main.sample_repository, 'find_malicious', return_value={'sha256': SHA}): self.preflight()
+        with patch.object(main.sample_repository, 'find_malicious', return_value=self.current_record()): self.preflight()
         with self.store._connect() as cn:
             cn.execute("UPDATE detection_tasks SET updated_at='2000-01-01T00:00:00'")
         self.store.cleanup()
@@ -104,7 +124,7 @@ class BrowserPreflightTests(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 400)
 
     def test_preflight_hit_survives_later_multipart_retry_without_saving(self):
-        with patch.object(main.sample_repository, 'find_malicious', return_value={'sha256': SHA}): self.preflight()
+        with patch.object(main.sample_repository, 'find_malicious', return_value=self.current_record()): self.preflight()
         with patch.object(main, 'save_upload') as save:
             result = asyncio.run(main._account_detect_file(IDENTITY, Response(), object(), ID, SHA))
         save.assert_not_called()
@@ -113,7 +133,7 @@ class BrowserPreflightTests(unittest.TestCase):
 
     def test_guest_hit_and_account_task_isolation(self):
         body = main.UploadPreflight(sha256=SHA, filename='sample.exe', file_size=4)
-        with patch.object(main.sample_repository, 'find_malicious', return_value={'sha256': SHA, 'source': 'malicious_pe'}):
+        with patch.object(main.sample_repository, 'find_malicious', return_value=self.current_record()):
             result = asyncio.run(main._upload_preflight(body, ID))
         self.assertFalse(result['upload_required'])
         self.assertEqual(self.store.get(ID)['request_source'], 'web')
@@ -154,7 +174,7 @@ class BrowserPreflightTests(unittest.TestCase):
             status = next(m['status'] for m in sent if m['type']=='http.response.start')
             body = b''.join(m.get('body',b'') for m in sent if m['type']=='http.response.body')
             return status,json.loads(body)
-        with patch.object(main.sample_repository,'find_malicious',return_value={'sha256':SHA}), \
+        with patch.object(main.sample_repository,'find_malicious',return_value=self.current_record()), \
              patch.object(main, '_account_identity', AsyncMock(return_value=IDENTITY)):
             status,body = asyncio.run(request(dict(sha256=SHA,filename='s.exe',file_size=4)))
         self.assertEqual(status,200)

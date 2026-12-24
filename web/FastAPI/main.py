@@ -1184,6 +1184,15 @@ async def _upload_preflight(body: UploadPreflight, x_detection_id: str, owner_us
         return {'upload_required': True, 'request_id': x_detection_id, 'sha256': sha256,
                 'duration_estimate': await asyncio.to_thread(task_store.duration_estimate, body.file_size, settings.model_revision)}
     public_record = SampleRepository.public_fields(record)
+    needs_model_upgrade = _record_needs_model_upgrade(public_record)
+    if needs_model_upgrade:
+        return {
+            'upload_required': True, 'force_models': True,
+            'request_id': x_detection_id, 'sha256': sha256,
+            'reason': '已有结果不是当前模型版本，需重新检测',
+            'duration_estimate': await asyncio.to_thread(
+                task_store.duration_estimate, body.file_size, settings.model_revision),
+        }
     is_malicious = public_record.get('source') == 'malicious_pe'
     model_results = dict(public_record.get('model_results') or {})
     ensemble = public_record.get('codefender_result')
@@ -1213,6 +1222,18 @@ async def _upload_preflight(body: UploadPreflight, x_detection_id: str, owner_us
     except (ValueError, ExpiredRequest) as error:
         raise HTTPException(status_code=409, detail='此请求标识已使用，请重新选择文件') from error
     return {**task_store.public_status(row), 'upload_required': False}
+
+
+def _record_needs_model_upgrade(public_record: dict) -> bool:
+    """Return whether a stored sample must be analyzed by the active model revision."""
+    if public_record.get('model_version') != settings.model_revision:
+        return True
+    if public_record.get('detection_status') != 'completed':
+        return True
+    models = public_record.get('model_results') or {}
+    if not all(name in models for name in DEFAULT_MODEL_NAMES):
+        return True
+    return not isinstance(public_record.get('codefender_result'), dict)
 
 
 async def _aidpe_result_loop() -> None:

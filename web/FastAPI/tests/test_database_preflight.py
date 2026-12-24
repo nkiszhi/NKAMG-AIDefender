@@ -53,13 +53,21 @@ class DatabasePreflightTests(unittest.TestCase):
             self.assertIsNone(store.get('c' * 32))
         return result, response
 
+    @staticmethod
+    def current_record(sha):
+        return {
+            'sha256': sha, 'source': 'malicious_pe', 'model_version': main.settings.model_revision,
+            'detection_status': 'completed', 'codefender_result': {'result': 'Malicious'},
+            **{name: {'result': 'Malicious'} for name in main.DEFAULT_MODEL_NAMES},
+        }
+
     def test_known_upload_returns_even_when_model_queue_is_full(self):
         with tempfile.TemporaryDirectory() as folder:
-            result, response = self.run_upload(folder, record={'sha256': 'a' * 64, 'source': 'malicious_pe', 'name': 'known.exe'})
+            result, response = self.run_upload(folder, record=self.current_record('a' * 64))
         self.assertEqual(response.status_code, 200)
         self.assertTrue(result['result']['database_hit'])
         self.assertTrue(result['result']['model_skipped'])
-        self.assertEqual(result['result']['detection_mode'], 'sample_database')
+        self.assertEqual(result['result']['detection_mode'], 'models')
 
     def test_database_record_appearing_after_preflight_does_not_archive_duplicate_upload(self):
         with tempfile.TemporaryDirectory() as folder:
