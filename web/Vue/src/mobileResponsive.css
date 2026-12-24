@@ -239,6 +239,9 @@
   .portal-task-footer { flex-wrap: wrap; padding: 12px 15px; }
   .portal-query-result { width: 100%; padding: 15px; }
   .portal-query-result-heading { align-items: flex-start; flex-direction: column; gap: 9px; }
+  .url-result-overview { grid-template-columns: minmax(0, 1fr); }
+  .url-result-overview .url-verdict-summary, .url-model-breakdown { min-height: 0; }
+  .url-overall-score { margin-left: 0; text-align: left; }
   .portal-trace-hit { grid-template-columns: 1fr; gap: 7px; padding: 13px 0; }
   .portal-trace-hit-row { align-items: stretch; flex-direction: column; gap: 6px; padding-bottom: 8px; }
   .portal-community-hit-link { align-self: flex-start; }

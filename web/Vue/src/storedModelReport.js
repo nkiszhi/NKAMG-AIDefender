@@ -18,3 +18,20 @@ export function ensembleMetrics(ensemble, summary, rows) {
       ? `${ok}/${total}` : '—'
   }
 }
+
+export function verdictModelSummary(verdict, ensemble, summary, rows) {
+  const total = [ensemble?.total_models, summary?.total_models, rows.length]
+    .map(Number).find(value => Number.isInteger(value) && value > 0) ?? 0
+  const malicious = rows.filter(row => row.result === 'Malicious').length
+  const benign = rows.filter(row => row.result === 'Benign').length
+  const valid = Number.isInteger(ensemble?.ok_models) ? ensemble.ok_models
+    : Number.isInteger(summary?.valid_model_count) ? summary.valid_model_count
+      : malicious + benign
+  if (verdict === 'Malicious' || ['Generic.ML.Low', 'Generic.ML.Medium', 'Generic.ML.High'].includes(verdict)) {
+    return { label: '恶意模型', count: `${malicious}/${total}`, tone: 'danger' }
+  }
+  if (verdict === 'Benign') {
+    return { label: '安全模型', count: `${benign}/${total}`, tone: 'success' }
+  }
+  return { label: '有效模型', count: total ? `${valid}/${total}` : '—', tone: 'neutral' }
+}

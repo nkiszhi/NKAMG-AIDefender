@@ -304,11 +304,13 @@ async def transport_public_key() -> Response:
 
 
 @app.post('/dga/predict', tags=['域名检测'], summary='通过独立DGA服务检测URL主机名')
-async def dga_predict(payload: DGAPredictRequest, request: Request) -> dict:
-    if request.cookies.get(COOKIE_NAME) or request.headers.get('authorization'):
+async def dga_predict(payload: DGAPredictRequest, request: Request, response: Response) -> dict:
+    if request.headers.get('authorization'):
         identity = await _account_identity(request)
         if 'detection.url' not in identity['user']['capabilities']:
             raise HTTPException(403, '当前账号没有域名检测权限')
+    elif request.cookies.get(COOKIE_NAME):
+        await _active_guest_session(request, response)
     return await _dga_predict(payload)
 
 
@@ -517,9 +519,17 @@ async def search_sample_hash(value: str, request: Request) -> dict:
 
 
 @app.post('/sample-search')
-async def search_sample_hash_encrypted(body: HashSearchRequest, request: Request) -> dict:
-    if request.cookies.get(COOKIE_NAME) or request.headers.get('authorization'):
+async def search_sample_hash_encrypted(body: HashSearchRequest, request: Request, response: Response) -> dict:
+    if request.headers.get('authorization'):
         await _query_identity(request, write=True)
+    elif request.cookies.get(COOKIE_NAME):
+        try:
+            await _query_identity(request, write=True)
+        except HTTPException as error:
+            if error.status_code != 401:
+                raise
+            response.delete_cookie(COOKIE_NAME, path='/')
+            response.delete_cookie(COOKIE_NAME, path='/auth')
     return await _search_sample_hash(body.value)
 
 
@@ -864,9 +874,11 @@ class UploadPreflight(BaseModel):
 
 
 @app.post('/detect/preflight')
-async def upload_preflight(body: UploadPreflight, request: Request, x_detection_id: str = Header(default='')) -> dict:
-    if request.cookies.get(COOKIE_NAME) or request.headers.get('authorization'):
+async def upload_preflight(body: UploadPreflight, request: Request, response: Response,
+                           x_detection_id: str = Header(default='')) -> dict:
+    if request.headers.get('authorization'):
         raise HTTPException(403, '请使用账号检测入口')
+    await _active_guest_session(request, response)
     if body.file_size > settings.max_upload_size:
         raise HTTPException(413, detail='文件超过上传大小限制')
     return await _upload_preflight(body, x_detection_id)
@@ -883,6 +895,24 @@ async def _account_identity(request: Request):
         raise
     except Exception:
         raise HTTPException(status_code=503, detail='登录状态暂时无法读取') from None
+
+
+async def _active_guest_session(request: Request, response: Response):
+    """Reject a live account from guest endpoints and expire stale browser cookies."""
+    token = request.cookies.get(COOKIE_NAME)
+    if not token:
+        return None
+    try:
+        await asyncio.to_thread(SessionService(platform_service()).identity, token)
+    except HTTPException as error:
+        if error.status_code != 401:
+            raise
+        response.delete_cookie(COOKIE_NAME, path='/')
+        response.delete_cookie(COOKIE_NAME, path='/auth')
+        return None
+    except Exception:
+        raise HTTPException(status_code=503, detail='登录状态暂时无法读取，请稍后重试') from None
+    raise HTTPException(403, '当前账号已登录，请使用账号检测入口')
 
 
 async def _api_key_identity(request: Request):
@@ -1228,8 +1258,9 @@ def _replicated_result_matches(record: dict, payload: dict) -> bool:
 @app.post("/detect")
 async def detect(request: Request, response: Response, x_detection_id: str = Header(default=''),
                  x_expected_sha256: str = Header(default=''), force_models: bool = False) -> dict:
-    if request.cookies.get(COOKIE_NAME) or request.headers.get('authorization'):
+    if request.headers.get('authorization'):
         raise HTTPException(403, '请使用账号检测入口')
+    await _active_guest_session(request, response)
     async with single_file_form(request) as form:
         items = list(form.multi_items())
         if len(items) != 1 or items[0][0] != 'file' or not isinstance(items[0][1], StarletteUploadFile):

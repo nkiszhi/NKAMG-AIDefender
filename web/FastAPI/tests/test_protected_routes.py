@@ -91,10 +91,76 @@ class ProtectedRouteTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.post('/dga/predict', json={'input': 'example.com'})
             self.assertEqual(response.status_code, 200)
             proxy.assert_awaited_once()
-        response = await self.client.post('/detect/preflight', json={'sha256': SHA, 'filename': 'a.exe', 'file_size': 1},
+        response = await self.client.post('/detect/preflight',
+                                          json={'sha256': SHA, 'filename': 'a.exe', 'file_size': 1},
                                           headers={'X-Detection-ID': TASK})
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()['upload_required'])
+
+    async def test_expired_session_cookie_does_not_disable_guest_detection(self):
+        body = {'sha256': SHA, 'filename': 'a.exe', 'file_size': 1}
+        with patch.object(main, '_upload_preflight', new=AsyncMock(return_value={'upload_required': False})):
+            self.client.cookies.set(main.COOKIE_NAME, 'expired')
+            response = await self.client.post('/detect/preflight', json=body,
+                                              headers={'X-Detection-ID': TASK})
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('Max-Age=0', response.headers.get('set-cookie', ''))
+
+            self.client.cookies.set(main.COOKIE_NAME, 'owner')
+            response = await self.client.post('/detect/preflight', json=body,
+                                              headers={'X-Detection-ID': TASK})
+            self.assertEqual(response.status_code, 403)
+
+        self.client.cookies.set(main.COOKIE_NAME, 'expired-upload')
+        with patch.object(main, '_account_detect_file', new=AsyncMock(return_value={'accepted': True})):
+            response = await self.client.post('/detect', files={'file': ('a.exe', b'x')},
+                                              headers={'X-Detection-ID': TASK})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['accepted'])
+        self.assertIn('Max-Age=0', response.headers.get('set-cookie', ''))
+
+    async def test_expired_session_cookie_does_not_disable_guest_url_detection(self):
+        with patch.object(main, '_dga_predict', new=AsyncMock(return_value={'verdict': 'Benign'})) as proxy:
+            self.client.cookies.set(main.COOKIE_NAME, 'expired')
+            response = await self.client.post('/dga/predict', json={'input': 'example.com'})
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('Max-Age=0', response.headers.get('set-cookie', ''))
+            proxy.assert_awaited_once()
+
+            self.client.cookies.set(main.COOKIE_NAME, 'owner')
+            response = await self.client.post('/dga/predict', json={'input': 'example.com'})
+            self.assertEqual(response.status_code, 403)
+            self.assertEqual(proxy.await_count, 1)
+
+    async def test_expired_session_cookie_does_not_disable_guest_sha256_search(self):
+        with patch.object(main, '_search_sample_hash', new=AsyncMock(return_value={'success': True})) as search:
+            self.client.cookies.set(main.COOKIE_NAME, 'expired')
+            response = await self.client.post('/sample-search', json={'value': SHA})
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('Max-Age=0', response.headers.get('set-cookie', ''))
+            search.assert_awaited_once_with(SHA)
+
+            self.client.cookies.set(main.COOKIE_NAME, 'owner')
+            response = await self.client.post('/sample-search', json={'value': SHA})
+            self.assertEqual(response.status_code, 403)
+            self.assertEqual(search.await_count, 1)
+
+    async def test_guest_detection_fails_closed_when_session_store_is_unavailable(self):
+        self.sessions.identity = MagicMock(side_effect=RuntimeError('database unavailable'))
+        self.client.cookies.set(main.COOKIE_NAME, 'unverifiable')
+        response = await self.client.post('/detect/preflight',
+                                          json={'sha256': SHA, 'filename': 'a.exe', 'file_size': 1},
+                                          headers={'X-Detection-ID': TASK})
+        self.assertEqual(response.status_code, 503)
+
+    async def test_auth_me_expires_invalid_session_cookie(self):
+        import app.platform_auth as auth_routes
+        with patch.object(auth_routes, 'SessionService', return_value=self.sessions), \
+             patch.object(auth_routes, 'service', return_value=MagicMock()):
+            self.client.cookies.set(main.COOKIE_NAME, 'expired')
+            response = await self.client.get('/auth/me')
+        self.assertEqual(response.status_code, 401)
+        self.assertIn('Max-Age=0', response.headers.get('set-cookie', ''))
 
     async def test_session_csrf_origin_and_capability(self):
         self.client.cookies.set(main.COOKIE_NAME, 'owner')

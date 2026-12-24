@@ -6,6 +6,7 @@ import os
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Annotated, Literal
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
+from starlette.responses import JSONResponse
 from pydantic import BaseModel, Field
 from pydantic import field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
@@ -124,7 +125,13 @@ def me(request: Request, response: Response):
                             samesite="lax", path="/")
         response.delete_cookie(COOKIE_NAME, path="/auth")
         return result
-    except HTTPException:
+    except HTTPException as error:
+        if error.status_code == 401:
+            expired = JSONResponse({"detail": error.detail}, status_code=401,
+                                   headers={"Cache-Control": "no-store"})
+            expired.delete_cookie(COOKIE_NAME, path="/")
+            expired.delete_cookie(COOKIE_NAME, path="/auth")
+            return expired
         raise
     except Exception:
         raise HTTPException(503, "登录状态暂时无法读取") from None

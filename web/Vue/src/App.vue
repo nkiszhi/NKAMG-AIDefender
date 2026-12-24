@@ -294,7 +294,7 @@
       <AptSampleBrowser v-if="portalRole === 'advanced' && portalSession?.user.capabilities?.includes('download.sample')" @open-sample="openSampleReport($event)" />
     </section>
 
-    <section v-if="activePortalPage === 'home' && portalAnalysisVisible && (portalUser || portalUrlDetection)" class="portal-analysis-page">
+    <section v-if="activePortalPage === 'home' && portalAnalysisVisible && (portalUser || (activeToolTab === 'url' && portalUrlDetection))" class="portal-analysis-page">
       <div v-if="!uploadResult" class="portal-analysis-heading"><button class="back-button" type="button" @click="returnToWorkbench">返回工作台</button><h2>{{ portalUrlDetection ? 'URL DGA 检测' : portalSearchActive ? (portalRole === 'user' && portalDetectedQueryType.key === 'hash' ? '样本库查询' : '情报查询') : '样本检测' }}</h2></div>
       <div v-if="loading || portalSearchLoading || portalUrlDetection?.loading" class="portal-analysis-progress" role="status" aria-live="polite">
         <div class="scan-pair">
@@ -313,16 +313,25 @@
       <article v-if="portalUrlDetection?.result" class="portal-query-result">
         <div class="portal-query-result-heading"><div><span class="eyebrow">DGA 综合判定</span><h2>{{ portalUrlDetection.result.hostname }}</h2></div><el-tag :type="urlVerdictTypes[portalUrlDetection.result.verdict]">{{ urlVerdictLabels[portalUrlDetection.result.verdict] }}</el-tag></div>
         <div class="portal-query-value"><span>检测输入</span><code>{{ portalUrlDetection.query }}</code></div>
-        <div class="url-verdict-summary" :class="portalUrlDetection.result.verdict === 1 ? 'is-danger' : portalUrlDetection.result.verdict === 2 ? 'is-warning' : 'is-safe'">
-          <div><span>URL 检测结论</span><strong>{{ urlVerdictLabels[portalUrlDetection.result.verdict] }}</strong></div>
-          <p>{{ portalUrlDetection.result.verdict === 1 ? '模型集合检测到明显的域名生成算法特征。' : portalUrlDetection.result.verdict === 2 ? '模型集合认为该域名存在可疑的 DGA 特征，建议结合样本和网络行为进一步核查。' : '模型集合未检测到明显的域名生成算法特征。' }}</p>
+        <div class="url-result-overview">
+          <section class="url-verdict-summary" :class="portalUrlDetection.result.verdict === 1 ? 'is-danger' : portalUrlDetection.result.verdict === 2 ? 'is-warning' : 'is-safe'">
+            <div><span>URL 综合判定</span><strong>{{ urlVerdictLabels[portalUrlDetection.result.verdict] }}</strong></div>
+            <div class="url-overall-score"><span>模型平均评分</span><b>{{ portalUrlModelSummary.averageScore == null ? '—' : `${portalUrlModelSummary.averageScore} 分` }}</b></div>
+            <p>{{ portalUrlDetection.result.verdict === 1 ? '模型集合检测到明显的域名生成算法特征。' : portalUrlDetection.result.verdict === 2 ? '模型集合认为该域名存在可疑的 DGA 特征，建议结合样本和网络行为进一步核查。' : '模型集合未检测到明显的域名生成算法特征。' }}</p>
+          </section>
+          <section class="url-model-breakdown" aria-label="URL 模型分类统计">
+            <header><span>模型分类</span><b>{{ portalUrlModelSummary.total }} 个模型</b></header>
+            <div v-for="group in portalUrlModelSummary.groups" :key="group.key" class="url-model-breakdown-row" :class="`is-${group.tone}`">
+              <span>{{ group.label }}</span><b>{{ group.count }}/{{ portalUrlModelSummary.total }}</b>
+              <div class="url-model-breakdown-track" aria-hidden="true"><i :style="{ width: `${group.percent}%` }"></i></div>
+            </div>
+          </section>
         </div>
-        <p class="portal-inline-note">检测依据为 URL 主机名的 DGA 特征。</p>
+        <p class="portal-inline-note">模型平均评分按各模型返回分数计算，综合判定仍以模型集合结论为准。</p>
         <div class="url-model-grid">
           <article v-for="(row, index) in portalUrlDetection.result.models" :key="row.name || index" class="model-score-card" :class="{ 'is-high': modelScorePercent(row.score) >= 50 }" :style="modelScoreCardStyle(row.score)">
             <div class="model-score-card-head"><span class="model-score-index">{{ String(index + 1).padStart(2, '0') }}</span><h3>{{ row.name || `URL 模型 ${index + 1}` }}</h3><el-tag size="small" :type="urlVerdictTypes[row.verdict]">{{ urlVerdictLabels[row.verdict] || '未取得结果' }}</el-tag></div>
-            <div class="model-score-line"><span>模型评分</span><strong :style="{ color: modelScoreColor(row.score) }">{{ formatModelScore(row.score) }}</strong></div>
-            <div class="model-score-track"><i :style="{ width: `${modelScorePercent(row.score)}%` }"></i></div>
+            <AnimatedModelScore :score="row.score" />
             <div class="model-score-meta"><span>置信度</span><span>P 值 {{ row.p_value ?? '—' }}</span></div>
           </article>
         </div>
@@ -485,6 +494,10 @@
             <div class="panel-feature-mark url-feature-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M19.5 28.5l-3 3a7 7 0 0 1-9.9-9.9l8-8a7 7 0 0 1 9.9 0"/><path d="M28.5 19.5l3-3a7 7 0 0 1 9.9 9.9l-8 8a7 7 0 0 1-9.9 0"/><path d="M17 31l14-14"/></svg></div>
             <h2>URL DGA 检测</h2>
             <p>分析 URL 主机名的 DGA 特征，不会访问网站或跟随跳转。</p>
+            <form class="guest-url-search" @submit.prevent="detectPortalUrl(guestUrlQuery.trim())">
+              <input v-model.trim="guestUrlQuery" type="text" maxlength="2048" autocomplete="url" aria-label="输入要检测的域名或URL" placeholder="请输入要检测的域名或 URL" />
+              <button type="submit" :disabled="!guestUrlQuery.trim() || Boolean(portalUrlDetection?.loading)">{{ portalUrlDetection?.loading ? '检测中…' : '开始 URL 检测' }}</button>
+            </form>
           </div>
         </section>
         <section v-show="activeToolTab === 'search'" class="tool-panel search-panel">
@@ -598,7 +611,7 @@
         </div>
         <div v-if="reportMetrics" class="ensemble-verdict-metrics">
           <span>综合评分 <b>{{ reportMetrics.probability == null ? "—" : getProbabilityPercent(reportMetrics.probability) + " 分" }}</b></span>
-          <span>有效模型 <b>{{ reportMetrics.count }}</b></span>
+          <span :class="`model-verdict-count is-${verdictModelSummary.tone}`">{{ verdictModelSummary.label }} <b>{{ verdictModelSummary.count }}</b></span>
         </div>
         </div>
         <div v-if="reportMetrics && groupedModelSummaries.length" class="ensemble-feature-summary" aria-label="各类型恶意判定数 / 有效模型数及得分">
@@ -680,8 +693,7 @@
           <div v-if="!groupModelsByFeature" class="model-score-grid">
             <article v-for="(row, index) in modelRows" :key="row.model" class="model-score-card" :class="{ 'is-high': row.probability != null && modelScorePercent(row.probability) >= 50 }" :style="modelScoreCardStyle(row.probability)">
               <div class="model-score-card-head"><span class="model-score-index">{{ String(index + 1).padStart(2, '0') }}</span><h3>{{ row.model }}</h3><el-tag size="small" :type="row.result === 'Malicious' ? 'danger' : row.result === 'Benign' ? 'success' : 'info'">{{ ['Malicious', 'Benign'].includes(row.result) ? row.result : (row.result || '—') }}</el-tag></div>
-              <div class="model-score-line"><span>模型评分</span><strong :style="row.probability == null ? {} : { color: modelScoreColor(row.probability) }">{{ row.probability == null ? '—' : formatModelScore(row.probability) }}</strong></div>
-              <div class="model-score-track"><i v-if="row.probability != null" :style="{ width: `${modelScorePercent(row.probability)}%`, backgroundColor: modelScoreColor(row.probability) }"></i></div>
+              <AnimatedModelScore :score="row.probability" />
               <p v-if="row.reason" class="model-score-reason">{{ row.reason }}</p>
             </article>
           </div>
@@ -691,8 +703,7 @@
               <div class="model-score-grid">
                 <article v-for="row in group.rows" :key="row.model" class="model-score-card" :class="{ 'is-high': row.probability != null && modelScorePercent(row.probability) >= 50 }" :style="modelScoreCardStyle(row.probability)">
                   <div class="model-score-card-head"><span class="model-score-index">{{ String(modelRows.indexOf(row) + 1).padStart(2, '0') }}</span><h3>{{ row.model }}</h3><el-tag size="small" :type="row.result === 'Malicious' ? 'danger' : row.result === 'Benign' ? 'success' : 'info'">{{ ['Malicious', 'Benign'].includes(row.result) ? row.result : (row.result || '—') }}</el-tag></div>
-                  <div class="model-score-line"><span>模型评分</span><strong :style="row.probability == null ? {} : { color: modelScoreColor(row.probability) }">{{ row.probability == null ? '—' : formatModelScore(row.probability) }}</strong></div>
-                  <div class="model-score-track"><i v-if="row.probability != null" :style="{ width: `${modelScorePercent(row.probability)}%`, backgroundColor: modelScoreColor(row.probability) }"></i></div>
+                  <AnimatedModelScore :score="row.probability" />
                   <p v-if="row.reason" class="model-score-reason">{{ row.reason }}</p>
                 </article>
               </div>
@@ -813,8 +824,10 @@ import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, react
 import { ElCollapse, ElCollapseItem, ElMessage } from 'element-plus'
 import { Bell, ChatDotRound, Document, Key, List, Search, Setting, UploadFilled } from '@element-plus/icons-vue'
 import { modelPapers } from './modelPapers'
+import { summarizeUrlModels } from './urlModelSummary.js'
 import { getClientId } from './clientIdentity'
 import { readDroppedFiles } from './droppedFiles.js'
+import AnimatedModelScore from './AnimatedModelScore.vue'
 import SampleReportStatus from './SampleReportStatus.vue'
 import SampleRelations from './SampleRelations.vue'
 import SampleCommunity from './SampleCommunity.vue'
@@ -830,7 +843,7 @@ import { hashFile } from './hashFile.js'
 import { submitWithPreflight } from './uploadPreflight.js'
 import { mergeLocalFileInfo } from './localPeInfo.js'
 import { installSecureTransport } from './secureTransport.js'
-import { ensembleMetrics, hasStoredModelReport, initialReportSection } from './storedModelReport.js'
+import { ensembleMetrics, hasStoredModelReport, initialReportSection, verdictModelSummary as getVerdictModelSummary } from './storedModelReport.js'
 
 const DetectionStats = defineAsyncComponent(() => import('./DetectionStats.vue'))
 const LibraryInsights = defineAsyncComponent(() => import('./LibraryInsights.vue'))
@@ -869,10 +882,12 @@ const portalSearchLoading = ref(false)
 const portalSearchActive = ref(false)
 let portalSearchGeneration = 0
 const portalUrlDetection = ref(null)
+const guestUrlQuery = ref('')
 let portalUrlController
 const urlDgaModelCount = 10
 const urlVerdictLabels = ['未检出 DGA 特征', '检出 DGA 特征', '疑似 DGA']
 const urlVerdictTypes = ['success', 'danger', 'warning']
+const portalUrlModelSummary = computed(() => summarizeUrlModels(portalUrlDetection.value?.result?.models))
 const portalAnalysisDismissed = ref(false)
 const portalAnalysisVisible = computed(() => !portalAnalysisDismissed.value && (loading.value || uploadResult.value || detectionFailure.value || portalSearchActive.value || portalUrlDetection.value))
 const portalTaskTab = ref('detection')
@@ -1937,9 +1952,10 @@ function clearPortalUrlDetection() {
 }
 
 async function detectPortalUrl(query) {
-  if (loading.value) return
+  if (loading.value || !query) return
   returnToWorkbench()
   portalAnalysisDismissed.value = false
+  if (!portalUser.value) nextTick(() => document.querySelector('.portal-analysis-page')?.scrollIntoView({ block: 'start' }))
   searchBuilderOpen.value = false
   const controller = new AbortController()
   portalUrlController = controller
@@ -2197,6 +2213,9 @@ const modelRows = computed(() => Object.entries(modelResults.value).map(([model,
 })))
 const reportMetrics = computed(() => ensembleMetrics(
   ensembleResult.value, uploadResult.value?.stored_model_report, modelRows.value
+))
+const verdictModelSummary = computed(() => getVerdictModelSummary(
+  ensembleLabel.value, ensembleResult.value, uploadResult.value?.stored_model_report, modelRows.value
 ))
 const groupModelsByFeature = ref(false)
 const modelFeatureOrder = ['Raw Byte', 'Byte Statistics', 'PE Structure', 'Imports', 'Strings', 'Opcode', 'Function Embedding', 'Control-Flow Graph', 'Image Features', 'Hash & Metadata']

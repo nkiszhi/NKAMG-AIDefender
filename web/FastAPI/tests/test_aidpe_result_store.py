@@ -36,6 +36,20 @@ class ResultOutboxTests(unittest.TestCase):
             outbox.mark_replicated(SHA)
             self.assertEqual(outbox.due_count(), 0)
 
+    def test_cached_result_is_removed_after_verified_replica_ack(self):
+        with tempfile.TemporaryDirectory() as folder:
+            outbox = ResultOutbox(Path(folder) / "outbox.sqlite3")
+            result = {"sha256": SHA, "is_pe": True, "detection_status": "completed",
+                      "exe_result": {DEFAULT_MODEL_NAMES[0]: {"result": "Benign"},
+                                     "集成结果": {"result": "Benign"}}}
+            self.assertTrue(outbox.enqueue(result, "revision-test"))
+            cached = outbox.cached_result(SHA)
+            self.assertEqual(cached["_cache_state"], "pending")
+            item = outbox.claim_due()
+            self.assertEqual(outbox.cached_result(SHA)["_cache_state"], "writing")
+            outbox.mark_replicated(item["sha256"])
+            self.assertIsNone(outbox.cached_result(SHA))
+
     def test_rejects_non_pe_and_invalid_sha(self):
         with tempfile.TemporaryDirectory() as folder:
             outbox = ResultOutbox(Path(folder) / "outbox.sqlite3")
