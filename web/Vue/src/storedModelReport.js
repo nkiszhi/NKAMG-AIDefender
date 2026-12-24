@@ -1,5 +1,12 @@
 export function hasStoredModelReport(result) {
-  return Boolean(result?.database_hit && result?.stored_model_report?.available)
+  return Boolean((result?.database_hit || result?.record_found) && result?.stored_model_report?.available)
+}
+
+export function hasVisibleModelReport(result) {
+  const models = result?.exe_result || result?.results || {}
+  const hasModels = Object.keys(models).some(name => !['集成结果', 'error'].includes(name))
+  return Boolean((result?.is_pe || hasStoredModelReport(result)) && hasModels
+    && models['集成结果']?.source !== 'signature')
 }
 
 export function initialReportSection(result) {

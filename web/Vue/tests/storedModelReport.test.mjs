@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ensembleMetrics, hasStoredModelReport, initialReportSection, verdictModelSummary } from '../src/storedModelReport.js'
+import { ensembleMetrics, hasStoredModelReport, hasVisibleModelReport, initialReportSection, verdictModelSummary } from '../src/storedModelReport.js'
 
 test('hash-only membership keeps file information without inventing model report', () => {
   const result = { database_hit: true, hash_search: true, stored_model_report: { available: false } }
@@ -47,4 +47,19 @@ test('ensemble verdict displays the matching red malicious or green safe model c
     { label: '安全模型', count: '30/33', tone: 'success' })
   assert.deepEqual(verdictModelSummary('Unknown', ensemble, null, rows),
     { label: '有效模型', count: '32/33', tone: 'neutral' })
+})
+
+
+test('hash lookup renders stored per-model cards without local PE parsing', () => {
+  const result = { hash_search: true, database_hit: true,
+    stored_model_report: { available: true },
+    exe_result: { MalConv: { result: 'Malicious', probability: 0.9 },
+      '集成结果': { source: 'stored', result: 'Malicious' } } }
+  assert.equal(hasVisibleModelReport(result), true)
+  assert.equal(hasVisibleModelReport({ ...result, database_hit: false, record_found: true }), true)
+  assert.equal(hasVisibleModelReport({ ...result, exe_result: { '集成结果': {} } }), false)
+  assert.equal(hasVisibleModelReport({ is_pe: true, exe_result: result.exe_result }), true)
+  assert.equal(hasVisibleModelReport({ ...result, database_hit: false }), false)
+  assert.equal(hasVisibleModelReport({ ...result, exe_result: {
+    ...result.exe_result, '集成结果': { source: 'signature' } } }), false)
 })

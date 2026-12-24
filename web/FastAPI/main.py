@@ -305,12 +305,19 @@ async def transport_public_key() -> Response:
 
 @app.post('/dga/predict', tags=['域名检测'], summary='通过独立DGA服务检测URL主机名')
 async def dga_predict(payload: DGAPredictRequest, request: Request, response: Response) -> dict:
+    identity = None
     if request.headers.get('authorization'):
         identity = await _account_identity(request)
-        if 'detection.url' not in identity['user']['capabilities']:
-            raise HTTPException(403, '当前账号没有域名检测权限')
     elif request.cookies.get(COOKIE_NAME):
-        await _active_guest_session(request, response)
+        try:
+            identity = await _account_identity(request)
+        except HTTPException as error:
+            if error.status_code != 401:
+                raise
+            response.delete_cookie(COOKIE_NAME, path='/')
+            response.delete_cookie(COOKIE_NAME, path='/auth')
+    if identity and 'detection.url' not in identity['user']['capabilities']:
+        raise HTTPException(403, '当前账号没有域名检测权限')
     return await _dga_predict(payload)
 
 

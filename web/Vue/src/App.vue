@@ -294,66 +294,7 @@
       <AptSampleBrowser v-if="portalRole === 'advanced' && portalSession?.user.capabilities?.includes('download.sample')" @open-sample="openSampleReport($event)" />
     </section>
 
-    <section v-if="activePortalPage === 'home' && portalAnalysisVisible && (portalUser || (activeToolTab === 'url' && portalUrlDetection))" class="portal-analysis-page">
-      <div v-if="!uploadResult" class="portal-analysis-heading"><button class="back-button" type="button" @click="returnToWorkbench">返回工作台</button><h2>{{ portalUrlDetection ? 'URL DGA 检测' : portalSearchActive ? (portalRole === 'user' && portalDetectedQueryType.key === 'hash' ? '样本库查询' : '情报查询') : '样本检测' }}</h2></div>
-      <div v-if="loading || portalSearchLoading || portalUrlDetection?.loading" class="portal-analysis-progress" role="status" aria-live="polite">
-        <div class="scan-pair">
-                  <div class="portal-logo-scanner" aria-hidden="true"><img src="/nkamg-logo.png" alt="" /><span class="portal-logo-scan-line"></span></div>
-          <div v-if="loading" class="scan-time" aria-live="off">
-            <div><b>{{ clockText((waitNow - waitStartedAt) / 1000) }}</b><span>已等待</span></div>
-            <i>/</i>
-            <div :title="durationEstimate?.sample_count ? '最近 ' + durationEstimate.sample_count + ' 次成功检测，含排队，不含上传' : '至少需要 5 次成功检测'">
-              <b>{{ clockText(durationEstimate?.seconds) }}</b><span>{{ durationEstimate?.similar_size ? '相近大小历史平均' : '历史平均' }}</span>
-            </div>
-          </div>
-        </div>
-        <div class="portal-analysis-progress-copy"><strong>{{ portalUrlDetection?.loading ? '正在检测 URL 主机名' : portalSearchLoading ? (portalRole === 'user' && portalDetectedQueryType.key === 'hash' ? '正在查询样本库' : '正在查询情报') : '正在分析样本' }}</strong><p>{{ portalUrlDetection?.query || (portalSearchLoading ? portalSearchQuery : detectionMessage) }}</p></div>
-      </div>
-      <p v-if="portalUrlDetection?.error" class="portal-analysis-error" role="alert">{{ portalUrlDetection.error }}</p>
-      <article v-if="portalUrlDetection?.result" class="portal-query-result">
-        <div class="portal-query-result-heading"><div><span class="eyebrow">DGA 综合判定</span><h2>{{ portalUrlDetection.result.hostname }}</h2></div><el-tag :type="urlVerdictTypes[portalUrlDetection.result.verdict]">{{ urlVerdictLabels[portalUrlDetection.result.verdict] }}</el-tag></div>
-        <div class="portal-query-value"><span>检测输入</span><code>{{ portalUrlDetection.query }}</code></div>
-        <div class="url-result-overview">
-          <section class="url-verdict-summary" :class="portalUrlDetection.result.verdict === 1 ? 'is-danger' : portalUrlDetection.result.verdict === 2 ? 'is-warning' : 'is-safe'">
-            <div><span>URL 综合判定</span><strong>{{ urlVerdictLabels[portalUrlDetection.result.verdict] }}</strong></div>
-            <div class="url-overall-score"><span>模型平均评分</span><b>{{ portalUrlModelSummary.averageScore == null ? '—' : `${portalUrlModelSummary.averageScore} 分` }}</b></div>
-            <p>{{ portalUrlDetection.result.verdict === 1 ? '模型集合检测到明显的域名生成算法特征。' : portalUrlDetection.result.verdict === 2 ? '模型集合认为该域名存在可疑的 DGA 特征，建议结合样本和网络行为进一步核查。' : '模型集合未检测到明显的域名生成算法特征。' }}</p>
-          </section>
-          <section class="url-model-breakdown" aria-label="URL 模型分类统计">
-            <header><span>模型分类</span><b>{{ portalUrlModelSummary.total }} 个模型</b></header>
-            <div v-for="group in portalUrlModelSummary.groups" :key="group.key" class="url-model-breakdown-row" :class="`is-${group.tone}`">
-              <span>{{ group.label }}</span><b>{{ group.count }}/{{ portalUrlModelSummary.total }}</b>
-              <div class="url-model-breakdown-track" aria-hidden="true"><i :style="{ width: `${group.percent}%` }"></i></div>
-            </div>
-          </section>
-        </div>
-        <p class="portal-inline-note">模型平均评分按各模型返回分数计算，综合判定仍以模型集合结论为准。</p>
-        <div class="url-model-grid">
-          <article v-for="(row, index) in portalUrlDetection.result.models" :key="row.name || index" class="model-score-card" :class="{ 'is-high': modelScorePercent(row.score) >= 50 }" :style="modelScoreCardStyle(row.score)">
-            <div class="model-score-card-head"><span class="model-score-index">{{ String(index + 1).padStart(2, '0') }}</span><h3>{{ row.name || `URL 模型 ${index + 1}` }}</h3><el-tag size="small" :type="urlVerdictTypes[row.verdict]">{{ urlVerdictLabels[row.verdict] || '未取得结果' }}</el-tag></div>
-            <AnimatedModelScore :score="row.score" />
-            <div class="model-score-meta"><span>置信度</span><span>P 值 {{ row.p_value ?? '—' }}</span></div>
-          </article>
-        </div>
-      </article>
-      <div v-if="detectionFailure" class="portal-analysis-error" role="alert"><h3>{{ detectionFailure.title || '本次检测未完成' }}</h3><p>{{ detectionFailure.detail }}</p></div>
-      <p v-if="portalSearchMessage" class="portal-search-message" role="status">{{ portalSearchMessage }}</p>
-      <article v-if="portalSearchResult" class="portal-query-result" aria-live="polite">
-        <div class="portal-query-result-heading"><div><span class="eyebrow">UNIFIED SEARCH</span><h2>{{ portalSearchResult.type.label }}查询</h2></div><span class="portal-query-type">{{ portalSearchResult.type.label }}</span></div>
-        <div class="portal-query-value"><span>查询内容</span><code>{{ portalSearchResult.query }}</code></div>
-        <p class="portal-search-source">{{ portalSearchResult.source }} · 命中 {{ portalSearchResult.total }} 条</p>
-        <p v-if="portalSearchResult.hits.length === 0" class="portal-search-empty">当前索引没有匹配记录。</p>
-        <div v-for="hit in portalSearchResult.hits" :key="hit.sha256" class="portal-trace-hit-row">
-          <a class="portal-trace-hit" :href="`/sample/${hit.sha256}`" @click.prevent="openSampleReport(hit.sha256)">
-            <div><strong>{{ hit.names?.slice(0, 3).join(' / ') || hit.sha256 }}</strong><span>{{ hit.file_type || '文件类型未知' }} · {{ hit.file_size ? formatNumber(hit.file_size) + ' bytes' : '大小未知' }}</span></div>
-            <code>{{ hit.sha256 }}</code>
-            <span class="portal-trace-hit-vt">VT 恶意 {{ hit.vt_stats?.malicious ?? '—' }} · 可疑 {{ hit.vt_stats?.suspicious ?? '—' }}</span>
-          </a>
-          <button v-if="portalCanParticipateCommunity" class="portal-community-hit-link" type="button" @click="openSampleReport(hit.sha256, { tab: 'community' })">查看社区讨论 <span aria-hidden="true">→</span></button>
-        </div>
-        <p class="portal-demo-disclaimer">此查询只读本地 10 万样本 MySQL / OpenSearch 基准库，不写入样本库。</p>
-      </article>
-    </section>
+
 
     <section v-if="activePortalPage === 'api-keys'" class="portal-keys-page">
       <header class="portal-keys-heading">
@@ -559,6 +500,67 @@
           <LibraryInsights :stats="stats" :mode="activeToolTab === 'url' ? 'domains' : 'samples'" :theme="portalTheme" @refresh="loadStats" />
         </component>
       </component>
+    </section>
+
+    <section v-if="activePortalPage === 'home' && portalAnalysisVisible && (portalUser || (activeToolTab === 'url' && portalUrlDetection))" class="portal-analysis-page">
+      <div v-if="!uploadResult" class="portal-analysis-heading"><button class="back-button" type="button" @click="returnToWorkbench">返回工作台</button><h2>{{ portalUrlDetection ? 'URL DGA 检测' : portalSearchActive ? (portalRole === 'user' && portalDetectedQueryType.key === 'hash' ? '样本库查询' : '情报查询') : '样本检测' }}</h2></div>
+      <div v-if="loading || portalSearchLoading || portalUrlDetection?.loading" class="portal-analysis-progress" role="status" aria-live="polite">
+        <div class="scan-pair">
+                  <div class="portal-logo-scanner" aria-hidden="true"><img src="/nkamg-logo.png" alt="" /><span class="portal-logo-scan-line"></span></div>
+          <div v-if="loading" class="scan-time" aria-live="off">
+            <div><b>{{ clockText((waitNow - waitStartedAt) / 1000) }}</b><span>已等待</span></div>
+            <i>/</i>
+            <div :title="durationEstimate?.sample_count ? '最近 ' + durationEstimate.sample_count + ' 次成功检测，含排队，不含上传' : '至少需要 5 次成功检测'">
+              <b>{{ clockText(durationEstimate?.seconds) }}</b><span>{{ durationEstimate?.similar_size ? '相近大小历史平均' : '历史平均' }}</span>
+            </div>
+          </div>
+        </div>
+        <div class="portal-analysis-progress-copy"><strong>{{ portalUrlDetection?.loading ? '正在检测 URL 主机名' : portalSearchLoading ? (portalRole === 'user' && portalDetectedQueryType.key === 'hash' ? '正在查询样本库' : '正在查询情报') : '正在分析样本' }}</strong><p>{{ portalUrlDetection?.query || (portalSearchLoading ? portalSearchQuery : detectionMessage) }}</p></div>
+      </div>
+      <p v-if="portalUrlDetection?.error" class="portal-analysis-error" role="alert">{{ portalUrlDetection.error }}</p>
+      <article v-if="portalUrlDetection?.result" class="portal-query-result">
+        <div class="portal-query-result-heading"><div><span class="eyebrow">DGA 综合判定</span><h2>{{ portalUrlDetection.result.hostname }}</h2></div><el-tag :type="urlVerdictTypes[portalUrlDetection.result.verdict]">{{ urlVerdictLabels[portalUrlDetection.result.verdict] }}</el-tag></div>
+        <div class="portal-query-value"><span>检测输入</span><code>{{ portalUrlDetection.query }}</code></div>
+        <div class="url-result-overview">
+          <section class="url-verdict-summary" :class="portalUrlDetection.result.verdict === 1 ? 'is-danger' : portalUrlDetection.result.verdict === 2 ? 'is-warning' : 'is-safe'">
+            <div><span>URL 综合判定</span><strong>{{ urlVerdictLabels[portalUrlDetection.result.verdict] }}</strong></div>
+            <div class="url-overall-score"><span>模型平均评分</span><b>{{ portalUrlModelSummary.averageScore == null ? '—' : `${portalUrlModelSummary.averageScore} 分` }}</b></div>
+            <p>{{ portalUrlDetection.result.verdict === 1 ? '模型集合检测到明显的域名生成算法特征。' : portalUrlDetection.result.verdict === 2 ? '模型集合认为该域名存在可疑的 DGA 特征，建议结合样本和网络行为进一步核查。' : '模型集合未检测到明显的域名生成算法特征。' }}</p>
+          </section>
+          <section class="url-model-breakdown" aria-label="URL 模型分类统计">
+            <header><span>模型分类</span><b>{{ portalUrlModelSummary.total }} 个模型</b></header>
+            <div v-for="group in portalUrlModelSummary.groups" :key="group.key" class="url-model-breakdown-row" :class="`is-${group.tone}`">
+              <span>{{ group.label }}</span><b>{{ group.count }}/{{ portalUrlModelSummary.total }}</b>
+              <div class="url-model-breakdown-track" aria-hidden="true"><i :style="{ width: `${group.percent}%` }"></i></div>
+            </div>
+          </section>
+        </div>
+        <p class="portal-inline-note">模型平均评分按各模型返回分数计算，综合判定仍以模型集合结论为准。</p>
+        <div class="url-model-grid">
+          <article v-for="(row, index) in portalUrlDetection.result.models" :key="row.name || index" class="model-score-card" :class="{ 'is-high': modelScorePercent(row.score) >= 50 }" :style="modelScoreCardStyle(row.score)">
+            <div class="model-score-card-head"><span class="model-score-index">{{ String(index + 1).padStart(2, '0') }}</span><h3>{{ row.name || `URL 模型 ${index + 1}` }}</h3><el-tag size="small" :type="urlVerdictTypes[row.verdict]">{{ urlVerdictLabels[row.verdict] || '未取得结果' }}</el-tag></div>
+            <AnimatedModelScore :score="row.score" />
+            <div class="model-score-meta"><span>置信度</span><span>P 值 {{ row.p_value ?? '—' }}</span></div>
+          </article>
+        </div>
+      </article>
+      <div v-if="detectionFailure" class="portal-analysis-error" role="alert"><h3>{{ detectionFailure.title || '本次检测未完成' }}</h3><p>{{ detectionFailure.detail }}</p></div>
+      <p v-if="portalSearchMessage" class="portal-search-message" role="status">{{ portalSearchMessage }}</p>
+      <article v-if="portalSearchResult" class="portal-query-result" aria-live="polite">
+        <div class="portal-query-result-heading"><div><span class="eyebrow">UNIFIED SEARCH</span><h2>{{ portalSearchResult.type.label }}查询</h2></div><span class="portal-query-type">{{ portalSearchResult.type.label }}</span></div>
+        <div class="portal-query-value"><span>查询内容</span><code>{{ portalSearchResult.query }}</code></div>
+        <p class="portal-search-source">{{ portalSearchResult.source }} · 命中 {{ portalSearchResult.total }} 条</p>
+        <p v-if="portalSearchResult.hits.length === 0" class="portal-search-empty">当前索引没有匹配记录。</p>
+        <div v-for="hit in portalSearchResult.hits" :key="hit.sha256" class="portal-trace-hit-row">
+          <a class="portal-trace-hit" :href="`/sample/${hit.sha256}`" @click.prevent="openSampleReport(hit.sha256)">
+            <div><strong>{{ hit.names?.slice(0, 3).join(' / ') || hit.sha256 }}</strong><span>{{ hit.file_type || '文件类型未知' }} · {{ hit.file_size ? formatNumber(hit.file_size) + ' bytes' : '大小未知' }}</span></div>
+            <code>{{ hit.sha256 }}</code>
+            <span class="portal-trace-hit-vt">VT 恶意 {{ hit.vt_stats?.malicious ?? '—' }} · 可疑 {{ hit.vt_stats?.suspicious ?? '—' }}</span>
+          </a>
+          <button v-if="portalCanParticipateCommunity" class="portal-community-hit-link" type="button" @click="openSampleReport(hit.sha256, { tab: 'community' })">查看社区讨论 <span aria-hidden="true">→</span></button>
+        </div>
+        <p class="portal-demo-disclaimer">此查询只读本地 10 万样本 MySQL / OpenSearch 基准库，不写入样本库。</p>
+      </article>
     </section>
 
     <section v-if="uploadResult" v-show="portalUser ? activePortalPage === 'home' && !portalAnalysisDismissed && !portalSearchActive : activeToolTab === (uploadResult.hash_search ? 'search' : 'file')" ref="resultSection" class="results" :class="{ 'portal-results': portalUser }">
@@ -843,7 +845,7 @@ import { hashFile } from './hashFile.js'
 import { submitWithPreflight } from './uploadPreflight.js'
 import { mergeLocalFileInfo } from './localPeInfo.js'
 import { installSecureTransport } from './secureTransport.js'
-import { ensembleMetrics, hasStoredModelReport, initialReportSection, verdictModelSummary as getVerdictModelSummary } from './storedModelReport.js'
+import { ensembleMetrics, hasStoredModelReport, hasVisibleModelReport, initialReportSection, verdictModelSummary as getVerdictModelSummary } from './storedModelReport.js'
 
 const DetectionStats = defineAsyncComponent(() => import('./DetectionStats.vue'))
 const LibraryInsights = defineAsyncComponent(() => import('./LibraryInsights.vue'))
@@ -1959,6 +1961,7 @@ async function detectPortalUrl(query) {
   searchBuilderOpen.value = false
   const controller = new AbortController()
   portalUrlController = controller
+  modelsOpen.value = []
   portalUrlDetection.value = { query, loading: true }
   try {
     const { data } = await apiService.post(`${apiBaseUrl.value}/dga/predict`, { input: query }, {
@@ -2198,7 +2201,7 @@ const ensembleResult = computed(() => {
   return results['集成结果'] || null
 })
 
-const isModelReport = computed(() => Boolean(uploadResult.value?.is_pe && Object.keys(modelResults.value).length && ensembleResult.value?.source !== 'signature'))
+const isModelReport = computed(() => hasVisibleModelReport(uploadResult.value))
 const storedReport = computed(() => hasStoredModelReport(uploadResult.value))
 const ensembleLabel = computed(() => {
   const label = ensembleResult.value?.display_result || ensembleResult.value?.result

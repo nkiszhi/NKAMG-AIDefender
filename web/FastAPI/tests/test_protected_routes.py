@@ -128,9 +128,29 @@ class ProtectedRouteTests(unittest.IsolatedAsyncioTestCase):
             proxy.assert_awaited_once()
 
             self.client.cookies.set(main.COOKIE_NAME, 'owner')
+            response = await self.client.post('/dga/predict', json={'input': 'example.com'},
+                                              headers={'X-CSRF-Token': self.sessions.csrf_token('owner')})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(proxy.await_count, 2)
+
+    async def test_logged_in_url_detection_requires_csrf_and_permission(self):
+        self.client.cookies.set(main.COOKIE_NAME, 'owner')
+        with patch.object(main, '_dga_predict', new=AsyncMock(return_value={'verdict': 0})) as proxy:
             response = await self.client.post('/dga/predict', json={'input': 'example.com'})
             self.assertEqual(response.status_code, 403)
-            self.assertEqual(proxy.await_count, 1)
+            for role in ['user', 'advanced']:
+                with self.subTest(role=role):
+                    identity = self.session_identity('owner')
+                    identity['user']['role'] = role
+                    with patch.object(self.sessions, 'identity', return_value=identity):
+                        response = await self.client.post('/dga/predict', json={'input': 'example.com'},
+                            headers={'X-CSRF-Token': self.sessions.csrf_token('owner')})
+                    self.assertEqual(response.status_code, 200)
+            self.capabilities.remove('detection.url')
+            response = await self.client.post('/dga/predict', json={'input': 'example.com'},
+                headers={'X-CSRF-Token': self.sessions.csrf_token('owner')})
+            self.assertEqual(response.status_code, 403)
+            self.assertEqual(proxy.await_count, 2)
 
     async def test_expired_session_cookie_does_not_disable_guest_sha256_search(self):
         with patch.object(main, '_search_sample_hash', new=AsyncMock(return_value={'success': True})) as search:

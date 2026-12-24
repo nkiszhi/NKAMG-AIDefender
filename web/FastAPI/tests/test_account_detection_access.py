@@ -162,8 +162,8 @@ class AccountDetectionAccessTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(owner.status_code, 200)
             self.assertEqual(owner.json()['result']['sha256'], 'b' * 64)
             self.assertIn('no-store', owner.headers['cache-control'])
-            self.assertEqual(legacy.status_code, 401)
-            self.assertEqual(preflight.status_code, 401)
+            self.assertEqual(legacy.status_code, 404)
+            self.assertEqual(preflight.status_code, 404)
 
     async def test_cancel_during_save_cleans_file_after_save_finishes(self):
         with tempfile.TemporaryDirectory() as folder:
