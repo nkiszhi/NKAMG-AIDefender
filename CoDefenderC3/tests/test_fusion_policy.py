@@ -136,12 +136,99 @@ def test_export_reproduces_the_calibration_point():
     check(abs(policy.blend - 0.5) < 1e-12, "the blend is frozen at one half")
 
 
+def tree_document():
+    return {
+        "schema": "fusion-policy-v2",
+        "method": "quantile_hgb",
+        "model_names": ["A", "B"],
+        "top_models": ["A", "B"],
+        "blend": 0.0,
+        "knots": {
+            "A": {"x": [0.0, 0.5, 1.0], "y": [0.0, 0.4, 1.0]},
+            "B": {"x": [0.0, 0.5, 1.0], "y": [0.0, 1.0, 1.0]},
+        },
+        "stacker": {
+            "type": "hist_gradient_boosting",
+            "baseline": 0.0,
+            "trees": [
+                {
+                    "feature": [0, -1, -1],
+                    "threshold": [0.5, 0.0, 0.0],
+                    "left": [1, 0, 0],
+                    "right": [2, 0, 0],
+                    "value": [0.0, -1.0, 1.0],
+                },
+                {
+                    "feature": [-1],
+                    "threshold": [0.0],
+                    "left": [0],
+                    "right": [0],
+                    "value": [0.5],
+                },
+            ],
+        },
+        "threshold": 0.6,
+        "fallback_threshold": 0.05,
+    }
+
+
+def test_tree_stacker_batch_and_validation():
+    policy = FusionPolicy.from_document(tree_document())
+    scores = np.asarray([[0.1, 0.9], [0.7, 0.2]])
+    fused = policy.fuse(scores, ["A", "B"])
+    expected = 1.0 / (1.0 + np.exp(-np.asarray([-0.5, 1.5])))
+    check(np.allclose(fused, expected, atol=1e-12),
+          "the exported tree ensemble matches the closed-form sigmoid")
+    singles = [policy.fuse(scores[index:index + 1], ["A", "B"])[0] for index in range(len(scores))]
+    check(np.allclose(fused, singles, atol=1e-12),
+          "the tree stacker single-sample path matches the batch path")
+    broken = tree_document()
+    broken["stacker"]["trees"][0]["feature"][0] = 3
+    try:
+        FusionPolicy.from_document(broken)
+    except FusionError:
+        check(True, "an out-of-range tree feature is rejected")
+    else:
+        check(False, "an out-of-range tree feature is rejected")
+
+
+def test_fallback_threshold_only_applies_to_non_fused_rows():
+    fusion = FusionPolicy.from_document(tree_document())
+    doc = {
+        "schema_version": SCHEMA,
+        "model_names": ["A", "B"],
+        "weights": [0.5, 0.5],
+        "threshold": 0.6,
+        "comparator": "strict_gt",
+        "calibrator": {"method": "identity"},
+        "missing_model_policy": "renormalize",
+    }
+    policy = DecisionPolicy(doc, fusion=fusion)
+    complete = policy.evaluate(
+        np.asarray([[0.1, 0.9]]), model_names=["A", "B"],
+        statuses=np.asarray([["ok", "ok"]]),
+    ).require_decidable()
+    check(complete.predictions[0] == 0, "a complete row uses the main decision threshold")
+    check(abs(complete.rows[0]["effective_threshold"] - 0.6) < 1e-12,
+          "the complete row reports the main threshold")
+    degraded = policy.evaluate(
+        np.asarray([[0.1, 0.9]]), model_names=["A", "B"],
+        statuses=np.asarray([["ok", "missing"]]),
+    ).require_decidable()
+    check(degraded.predictions[0] == 1, "a degraded row uses the fusion fallback threshold")
+    check(abs(degraded.rows[0]["effective_threshold"] - 0.05) < 1e-12,
+          "the degraded row reports the fallback threshold")
+    check(degraded.rows[0]["fusion_applied"] is False, "the degraded row reports no fusion")
+
+
 def main():
     test_batch_equals_single_sample()
     test_column_order_does_not_change_the_score()
     test_constant_map_and_validation_errors()
     test_decision_policy_uses_the_fusion_and_falls_back()
     test_export_reproduces_the_calibration_point()
+    test_tree_stacker_batch_and_validation()
+    test_fallback_threshold_only_applies_to_non_fused_rows()
     print("all fusion policy tests passed")
     return 0
 

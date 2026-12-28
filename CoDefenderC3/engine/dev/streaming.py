@@ -5,6 +5,7 @@ computed once; callbacks expose real completed rows before the final projection.
 """
 import asyncio
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -17,7 +18,7 @@ from engine import contract_pipeline as pipeline, prediction_policy as policy
 from engine.dev.projection import project_single
 
 
-def scan_upload_stream(core, content, filename, include_de, formatter, progress):
+def _scan_upload_stream_once(core, content, filename, include_de, formatter, progress):
     # The development contract is pure model: no signature precheck at all.
     ens = core._load_ensemble()
     expected = core._infer_expected_view_dims(ens)
@@ -61,6 +62,19 @@ def scan_upload_stream(core, content, filename, include_de, formatter, progress)
         return policy._format_model_result(
             core, path, filename, len(content), ens, per_model, formatter,
         )
+
+
+def scan_upload_stream(core, content, filename, include_de, formatter, progress):
+    try:
+        return _scan_upload_stream_once(core, content, filename, include_de, formatter, progress)
+    except Exception as exc:
+        from engine.degraded_runtime import is_missing_de_error, mark_fallback
+        if not include_de or not is_missing_de_error(exc):
+            raise
+        logging.getLogger('codefender.engine').warning(
+            '[degrade] D/E unavailable, retrying fast-only stream file=%s reason=%s', filename, exc)
+        result = _scan_upload_stream_once(core, content, filename, False, formatter, lambda payload: None)
+        return mark_fallback(result, exc, 'stream')
 
 
 def register_stream(app, core, formatter):

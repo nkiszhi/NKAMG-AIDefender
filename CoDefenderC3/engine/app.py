@@ -1843,7 +1843,9 @@ async def predict_single(
             raise HTTPException(400, detail='empty file content')
         if len(content) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, detail='file too large')
-        return await _run_guarded(_scan_uploaded_sync, content, file.filename, include_de)
+        from engine.degraded_runtime import run_upload_degraded
+        return await _run_guarded(run_upload_degraded, _scan_uploaded_sync,
+                                  content, file.filename, include_de)
     except ValueError as error:
         raise HTTPException(400, detail=str(error)) from error
     finally:
@@ -1862,7 +1864,7 @@ async def predict_single_detail(
     drops only PerModelPreds, PerModelDetails and ModelStats.AggregatedModels.
     Mirrors create_app(development=True) in engine/contract_app.py:88-107.
     """
-    from engine.contract_pipeline import scan_upload
+    from engine.degraded_runtime import scan_upload_degraded as scan_upload
     from engine.dev.projection import project_single as project_development_single
     from engine.dev.result_formatter import format_scan_result as development_formatter
 
@@ -1916,7 +1918,9 @@ async def predict_stream(file: UploadFile = File(...), include_de: bool = Query(
 
     async def produce():
         try:
-            result = await _run_guarded(_scan_uploaded_sync, content, filename, include_de, progress)
+            from engine.degraded_runtime import run_upload_degraded
+            result = await _run_guarded(run_upload_degraded, _scan_uploaded_sync,
+                                        content, filename, include_de, progress)
             enqueue({'event': 'result', 'data': result})
         except Exception as error:
             enqueue({'event': 'error', 'detail': str(getattr(error, 'detail', error))})
@@ -1963,7 +1967,15 @@ async def predict_directory(
     recursive: bool = Query(default=True),
     include_de: bool = Query(default=DEFAULT_INCLUDE_DE),
 ) -> Dict[str, Any]:
-    return await _run_guarded(_directory_in_thread, directory, recursive, include_de)
+    from engine.degraded_runtime import scan_directory_degraded
+    from engine import signature_runtime
+    store = signature_runtime.get_store(sys.modules[__name__])
+    kwargs = ({'precheck': 'signatures', 'signatures': store}
+              if (store is not None and store.enabled) else {'precheck': 'none'})
+    return await _run_guarded(
+        scan_directory_degraded, sys.modules[__name__], directory, recursive,
+        include_de, format_scan_result, names=False, **kwargs,
+    )
 
 
 # Preserve main's full Web protocol on its original listener. Production

@@ -183,7 +183,13 @@ def _child_environment(runtime: Dict[str, Any]) -> Dict[str, str]:
     env["PYTHONPATH"] = os.pathsep.join([runtime["path"], PROJECT])
     env["CODEFENDER_SMDA_API_NAME_STYLE"] = API_NAME_STYLE
     env["CODEFENDER_SMDA_BACKEND"] = BACKEND
-    env["PYTHONNOUSERSITE"] = "1"
+    # Distro Python may keep installed packages under /usr/local and only add
+    # that prefix when site processing is enabled. Keep isolation for venvs,
+    # but do not hide the production interpreter's system site-packages.
+    if sys.prefix != sys.base_prefix:
+        env["PYTHONNOUSERSITE"] = "1"
+    else:
+        env.pop("PYTHONNOUSERSITE", None)
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONHASHSEED"] = "0"
     return env

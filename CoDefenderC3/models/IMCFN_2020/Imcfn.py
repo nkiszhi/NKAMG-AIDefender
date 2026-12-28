@@ -73,6 +73,8 @@ class IMCFN(nn.Module):
         Returns:
             (B, num_classes) logits
         """
+        # Full-v10 candidate was trained on uint8-quantized image caches.
+        x = torch.round(torch.clamp(x.float(), 0.0, 1.0) * 255.0) / 255.0
         if x.dim() == 2:
             # flat (B, D) → (B, 3, H, W)
             H = int((x.shape[1] // 3) ** 0.5)

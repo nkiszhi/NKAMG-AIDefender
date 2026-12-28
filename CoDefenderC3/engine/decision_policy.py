@@ -215,7 +215,12 @@ class DecisionPolicy:
         boundary = threshold_override()
         if boundary is None:
             boundary = doc["threshold"]
-        pred[usable] = apply_threshold(calibrated[usable], boundary)
+        effective_threshold = np.full(count, float(boundary), dtype=np.float64)
+        fallback_threshold = (getattr(self._fusion, "fallback_threshold", None)
+                              if self._fusion is not None else None)
+        if fallback_threshold is not None:
+            effective_threshold[usable & ~fused] = float(fallback_threshold)
+        pred[usable] = (calibrated[usable] > effective_threshold[usable]).astype(np.int32)
         rows = []
         for i, sid in enumerate(ids):
             excluded = {n:explanations[n][i] for j,n in enumerate(self.model_names) if not available[i,j]}
@@ -230,7 +235,10 @@ class DecisionPolicy:
                              fusion_method=(self._fusion.document.get("method") if self._fusion is not None else None),
                              fusion_fingerprint=(self._fusion.fingerprint if self._fusion is not None else None),
                              fusion_applied=bool(fused[i]),
-                             missing_model_policy=doc["missing_model_policy"], threshold=boundary,
+                             missing_model_policy=doc["missing_model_policy"],
+                             threshold=float(effective_threshold[i]),
+                             policy_threshold=float(doc["threshold"]),
+                             effective_threshold=float(effective_threshold[i]),
                              comparator=doc["comparator"], calibrator=doc["calibrator"],
                              calibration_profile_status="full_coverage_not_certified" if complete[i] else "unverified_renormalized_profile"))
         for output in (pred, calibrated, raw):

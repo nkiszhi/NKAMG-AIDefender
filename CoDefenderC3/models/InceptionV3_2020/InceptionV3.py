@@ -38,6 +38,11 @@ class InceptionV3Model(nn.Module):
         except ImportError:
             raise ImportError("InceptionV3Model requires torchvision")
 
+        # Keep the internal ImageNet input transform identical to the
+        # fine-tuned checkpoint's training path when pretrained=False is used
+        # for architecture construction during deployment.
+        self.inception_v3.transform_input = True
+
         # 替换最后全连接层
         in_features = self.inception_v3.fc.in_features
         self.inception_v3.fc = nn.Linear(in_features, num_classes)
@@ -52,6 +57,8 @@ class InceptionV3Model(nn.Module):
         Returns:
             logits (B, num_classes) or (logits, aux_logits) if training with AuxLogits
         """
+        # Full-v10 candidate was trained on uint8-quantized image caches.
+        x = torch.round(torch.clamp(x.float(), 0.0, 1.0) * 255.0) / 255.0
         if x.dim() == 2:
             H = int(x.shape[1] ** 0.5)
             x = x.reshape(x.size(0), 1, H, H)

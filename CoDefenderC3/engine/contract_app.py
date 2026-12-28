@@ -13,7 +13,7 @@ acquires it and never performs signature precheck.
 import asyncio
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from engine.contract_pipeline import scan_directory, scan_upload
+from engine.degraded_runtime import scan_directory_degraded, scan_upload_degraded
 from engine.probe_routes import install_probe_routes
 from engine.projection import project_directory, project_single
 from engine.dev.projection import (
@@ -113,7 +113,7 @@ def create_app(core, *, development=False, production=None):
                 raise HTTPException(400, detail="empty file content")
             if len(content) > core.MAX_UPLOAD_BYTES:
                 raise HTTPException(413, detail="file too large")
-            result = await core._run_guarded(scan_upload, core, content, file.filename,
+            result = await core._run_guarded(scan_upload_degraded, core, content, file.filename,
                                              include_de, formatter, **precheck_kwargs())
             return project_development_single(result) if development else project_single(result)
         except ValueError as exc:
@@ -125,7 +125,7 @@ def create_app(core, *, development=False, production=None):
     async def predict_directory(directory: str = Query(..., description="服务器端目录绝对路径"),
                                 recursive: bool = Query(default=True),
                                 include_de: bool = Query(default=core.DEFAULT_INCLUDE_DE)):
-        result = await core._run_guarded(scan_directory, core, directory, recursive,
+        result = await core._run_guarded(scan_directory_degraded, core, directory, recursive,
                                          include_de, formatter, **precheck_kwargs())
         return project_development_directory(result) if development else project_directory(result)
 

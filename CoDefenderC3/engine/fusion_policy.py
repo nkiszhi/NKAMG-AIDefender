@@ -7,11 +7,15 @@ flat weighted mean flattens the tail: TPR at a false positive rate of 1e-3 is
 0.0765, while a per-model quantile map plus the mean of the five best models
 and a logistic stacker reaches 0.1559 on a held-out half of the test role.
 
-This module keeps that rule in its own ``fusion-policy-v1`` document so the
-decision policy stays untouched.  Everything the rule needs (quantile knots,
-the top model list, the stacker coefficients, the threshold) is fitted on the
-calibration role and frozen here; applying it to a single sample is a closed
-form, no batch-wide ranking and no test data.
+This module keeps that rule in its own ``fusion-policy-v1`` / ``fusion-policy-v2``
+document so the decision policy stays untouched.  Everything the rule needs
+(quantile knots, the top model list, the stacker parameters, the threshold) is
+fitted on the calibration role and frozen here; applying it to a single sample
+is a closed form, no batch-wide ranking and no test data.
+
+Version 2 adds a dependency-free tree-ensemble stacker (exported from scikit-
+learn's HistGradientBoostingClassifier) evaluated directly with NumPy.  Version
+1 documents remain fully supported with the original linear stacker.
 
 Applying the rule:
 
@@ -31,6 +35,10 @@ import math
 import numpy as np
 
 SCHEMA = "fusion-policy-v1"
+SCHEMA_V2 = "fusion-policy-v2"
+LINEAR_STACKER = "linear"
+TREE_STACKER = "hist_gradient_boosting"
+TREE_STACKER_ALIASES = {TREE_STACKER, "tree_ensemble"}
 
 
 class FusionError(ValueError):
@@ -52,11 +60,15 @@ class FusionPolicy:
     threshold: float
     fingerprint: str
     _raw: bytes = field(repr=False, compare=False)
+    stacker_type: str = LINEAR_STACKER
+    baseline: float = 0.0
+    trees: tuple = field(default=(), repr=False, compare=False)
+    fallback_threshold: float | None = None
 
     @classmethod
     def from_document(cls, document):
-        if not isinstance(document, dict) or document.get("schema") != SCHEMA:
-            raise FusionError("fusion-policy-v1 schema required")
+        if not isinstance(document, dict) or document.get("schema") not in {SCHEMA, SCHEMA_V2}:
+            raise FusionError("fusion-policy-v1 or fusion-policy-v2 schema required")
         try:
             raw = json.dumps(document, sort_keys=True, separators=(",", ":"),
                              allow_nan=False).encode("utf-8")
@@ -86,21 +98,85 @@ class FusionPolicy:
                 raise FusionError("monotone finite quantile map required: " + name)
             clean[name] = (x, y)
         stacker = document.get("stacker")
-        if not isinstance(stacker, dict) or set(stacker) != {"coefficients", "intercept"}:
-            raise FusionError("stacker coefficients and intercept required")
-        coefficients = np.asarray(stacker["coefficients"], dtype=np.float64)
-        if (coefficients.shape != (len(names),) or not np.isfinite(coefficients).all()
-                or not _finite(stacker["intercept"])):
-            raise FusionError("one finite stacker coefficient per model required")
+        if not isinstance(stacker, dict):
+            raise FusionError("stacker object required")
+        stacker_type = LINEAR_STACKER
+        baseline = 0.0
+        trees = ()
+        if document.get("schema") == SCHEMA_V2 and stacker.get("type") in TREE_STACKER_ALIASES:
+            if set(stacker) != {"type", "baseline", "trees"}:
+                raise FusionError("tree stacker needs type, baseline and trees")
+            if not _finite(stacker["baseline"]):
+                raise FusionError("finite tree-stacker baseline required")
+            baseline = float(stacker["baseline"])
+            raw_trees = stacker["trees"]
+            if not isinstance(raw_trees, list) or not raw_trees:
+                raise FusionError("nonempty tree list required")
+            parsed = []
+            for tree in raw_trees:
+                if not isinstance(tree, dict) or set(tree) != {"feature", "threshold", "left", "right", "value"}:
+                    raise FusionError("each tree needs feature/threshold/left/right/value")
+                try:
+                    feature = np.asarray(tree["feature"], dtype=np.int64)
+                    threshold = np.asarray(tree["threshold"], dtype=np.float64)
+                    left = np.asarray(tree["left"], dtype=np.int64)
+                    right = np.asarray(tree["right"], dtype=np.int64)
+                    value = np.asarray(tree["value"], dtype=np.float64)
+                except (TypeError, ValueError) as error:
+                    raise FusionError("tree arrays must be numeric") from error
+                if (feature.ndim != 1 or len(feature) == 0
+                        or any(array.shape != feature.shape for array in (threshold, left, right, value))
+                        or not np.isfinite(threshold).all() or not np.isfinite(value).all()):
+                    raise FusionError("aligned finite tree arrays required")
+                if np.any(feature < -1) or np.any(feature >= len(names)):
+                    raise FusionError("tree feature index out of range")
+                internal = feature >= 0
+                if not np.any(~internal):
+                    raise FusionError("tree has no leaf node")
+                if internal.any() and (
+                        np.any(left[internal] < 0) or np.any(right[internal] < 0)
+                        or np.any(left[internal] >= len(feature))
+                        or np.any(right[internal] >= len(feature))):
+                    raise FusionError("tree child index out of range")
+                arrays = []
+                for array in (feature.astype(np.int32), threshold.astype(np.float64),
+                              left.astype(np.int32), right.astype(np.int32), value.astype(np.float64)):
+                    array.setflags(write=False)
+                    arrays.append(array)
+                parsed.append(tuple(arrays))
+            stacker_type = TREE_STACKER
+            trees = tuple(parsed)
+            coefficients = np.zeros(len(names), dtype=np.float64)
+            coefficients.setflags(write=False)
+            intercept = 0.0
+        else:
+            expected_keys = ({"type", "coefficients", "intercept"}
+                             if document.get("schema") == SCHEMA_V2 else {"coefficients", "intercept"})
+            if set(stacker) != expected_keys:
+                raise FusionError("stacker coefficients and intercept required")
+            coefficients = np.asarray(stacker["coefficients"], dtype=np.float64)
+            if (coefficients.shape != (len(names),) or not np.isfinite(coefficients).all()
+                    or not _finite(stacker["intercept"])):
+                raise FusionError("one finite stacker coefficient per model required")
+            intercept = float(stacker["intercept"])
         blend = document.get("blend")
         threshold = document.get("threshold")
         if not _finite(blend) or not 0 <= blend <= 1:
             raise FusionError("blend must be within [0, 1]")
         if not _finite(threshold) or not 0 < threshold < 1:
             raise FusionError("threshold must be within (0, 1)")
-        return cls(tuple(names), tuple(tops), clean, coefficients,
-                   float(stacker["intercept"]), float(blend), float(threshold),
-                   hashlib.sha256(raw).hexdigest(), raw)
+        fallback_threshold = document.get("fallback_threshold")
+        if fallback_threshold is not None:
+            if not _finite(fallback_threshold) or not 0 < fallback_threshold < 1:
+                raise FusionError("fallback_threshold must be within (0, 1)")
+            fallback_threshold = float(fallback_threshold)
+        return cls(
+            tuple(names), tuple(tops), clean, coefficients,
+            intercept, float(blend), float(threshold),
+            hashlib.sha256(raw).hexdigest(), raw,
+            stacker_type=stacker_type, baseline=baseline, trees=trees,
+            fallback_threshold=fallback_threshold,
+        )
 
     @property
     def document(self):
@@ -129,12 +205,57 @@ class FusionPolicy:
     def fuse(self, scores, model_names):
         """The fused score of every row; the same math for one row or many."""
         mapped = self.mapped(scores, model_names)
+        if self.stacker_type == TREE_STACKER:
+            stack = self._tree_stack(mapped)
+        else:
+            logit = mapped @ self.coefficients + self.intercept
+            stack = 1.0 / (1.0 + np.exp(-np.clip(logit, -60.0, 60.0)))
+        if self.blend <= 0.0:
+            return stack
         order = {name: index for index, name in enumerate(self.model_names)}
         tops = [order[name] for name in self.top_models]
         top_mean = mapped[:, tops].mean(axis=1)
-        logit = mapped @ self.coefficients + self.intercept
-        stack = 1.0 / (1.0 + np.exp(-np.clip(logit, -60.0, 60.0)))
         return (1.0 - self.blend) * stack + self.blend * top_mean
+
+    def _tree_stack(self, mapped):
+        """Evaluate the exported tree ensemble without sklearn at runtime."""
+        n_rows = mapped.shape[0]
+        if n_rows == 1:
+            row = mapped[0]
+            raw = float(self.baseline)
+            for feature, threshold, left, right, value in self.trees:
+                node = 0
+                while feature[node] >= 0:
+                    node = int(left[node]) if row[feature[node]] <= threshold[node] else int(right[node])
+                raw += float(value[node])
+            raw = max(-60.0, min(60.0, raw))
+            return np.asarray([1.0 / (1.0 + math.exp(-raw))], dtype=np.float64)
+        raw = np.full(n_rows, self.baseline, dtype=np.float64)
+        for feature, threshold, left, right, value in self.trees:
+            node = np.zeros(n_rows, dtype=np.int32)
+            active = np.ones(n_rows, dtype=bool)
+            leaf_value = np.zeros(n_rows, dtype=np.float64)
+            max_steps = len(feature) + 1
+            steps = 0
+            while active.any():
+                if steps >= max_steps:
+                    raise FusionError("malformed tree ensemble: non-terminating path")
+                idx = np.flatnonzero(active)
+                nd = node[idx]
+                feat = feature[nd]
+                is_leaf = feat < 0
+                if is_leaf.any():
+                    leaf_value[idx[is_leaf]] = value[nd[is_leaf]]
+                    active[idx[is_leaf]] = False
+                inner = ~is_leaf
+                if inner.any():
+                    a_idx = idx[inner]
+                    a_nd = nd[inner]
+                    go_left = mapped[a_idx, feature[a_nd]] <= threshold[a_nd]
+                    node[a_idx] = np.where(go_left, left[a_nd], right[a_nd])
+                steps += 1
+            raw += leaf_value
+        return 1.0 / (1.0 + np.exp(-np.clip(raw, -60.0, 60.0)))
 
     def decide(self, scores, model_names):
         fused = self.fuse(scores, model_names)

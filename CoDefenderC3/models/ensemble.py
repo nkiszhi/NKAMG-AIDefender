@@ -436,12 +436,19 @@ class MultiModelEnsemble:
             from models.contract_serialization import validate_binding
             from engine.feature_contract import ContractError
             validate_binding(self)
-            needed = {input_contract.spec(n)["view"] for n in self._model_names}
+            needed = {
+                input_contract.spec(n)["view"]
+                for n in self._model_names
+                if input_contract.spec(n).get("engine") != "special"
+            }
             if not isinstance(views, dict) or set(views) != needed:
                 raise ContractError("exact frozen input view set required")
             sizes = set()
             for name in self._model_names:
-                value = input_contract.prepare(name, views[input_contract.spec(name)["view"]], batch=True)
+                spec_n = input_contract.spec(name)
+                if spec_n.get("engine") == "special":
+                    continue
+                value = input_contract.prepare(name, views[spec_n["view"]], batch=True)
                 sizes.add(len(value))
             if len(sizes) != 1:
                 raise ContractError("contracted view batch row counts differ")

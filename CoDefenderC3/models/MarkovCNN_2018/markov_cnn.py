@@ -22,6 +22,7 @@ CNN 架构 (论文 Section 4.2):
 输入: Markov 矩阵 Tensor(B, 1, 256, 256)
 输出: (B, 2) 二分类 logits
 """
+import torch
 import torch.nn as nn
 
 
@@ -57,6 +58,8 @@ class MarkovCNN(nn.Module):
         )
 
     def forward(self, x):
+        # Full-v10 candidate was trained on uint8-quantized image caches.
+        x = torch.round(torch.clamp(x.float(), 0.0, 1.0) * 255.0) / 255.0
         if x.dim() == 2:
             H = int(x.shape[1] ** 0.5)
             x = x.reshape(x.size(0), 1, H, H)

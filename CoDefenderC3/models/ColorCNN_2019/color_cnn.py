@@ -14,6 +14,7 @@ ColorCNN — Liu & Wang 2019
 输入: RGB PE 图像 Tensor(B, 3, H, W)
 输出: (B, 2) 二分类 logits
 """
+import torch
 import torch.nn as nn
 
 
@@ -40,6 +41,8 @@ class ColorCNN(nn.Module):
             nn.Linear(64, 2))
 
     def forward(self, x):
+        # Full-v10 candidate was trained on uint8-quantized image caches.
+        x = torch.round(torch.clamp(x.float(), 0.0, 1.0) * 255.0) / 255.0
         if x.dim() == 2:
             H = int((x.shape[1] // 3) ** 0.5)
             x = x.reshape(x.size(0), H, H, 3).permute(0, 3, 1, 2)
