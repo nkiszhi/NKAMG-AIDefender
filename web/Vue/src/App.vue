@@ -37,7 +37,7 @@
       </a>
       <div class="portal-topbar-actions">
         <button class="portal-theme-toggle" type="button" :aria-pressed="portalTheme === 'light'" :aria-label="portalTheme === 'dark' ? '切换浅色主题' : '切换深色主题'" :title="portalTheme === 'dark' ? '切换浅色主题' : '切换深色主题'" @click="togglePortalTheme"><span aria-hidden="true">{{ portalTheme === 'dark' ? '☼' : '◐' }}</span></button>
-        <button type="button" title="通知" aria-label="通知"><el-icon aria-hidden="true"><Bell /></el-icon></button>
+        <PlatformMessages v-if="portalSession" :key="portalSession.user.id" :session="portalSession" />
         <button type="button" title="社区讨论" aria-label="社区讨论" @click="activePortalPage = 'community'"><el-icon aria-hidden="true"><ChatDotRound /></el-icon></button>
         <button type="button" title="API 使用说明" aria-label="API 使用说明" @click="activePortalPage = 'api-docs'"><el-icon aria-hidden="true"><Document /></el-icon></button>
         <button class="portal-topbar-user" type="button" aria-label="账号菜单" :aria-expanded="portalMenuOpen" @click="portalMenuOpen = !portalMenuOpen"><span>{{ portalUser.name.slice(0, 1) }}</span>{{ portalUser.name }}</button>
@@ -824,7 +824,8 @@
 import axios from 'axios'
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElCollapse, ElCollapseItem, ElMessage } from 'element-plus'
-import { Bell, ChatDotRound, Document, Key, List, Search, Setting, UploadFilled } from '@element-plus/icons-vue'
+import { ChatDotRound, Document, Key, List, Search, Setting, UploadFilled } from '@element-plus/icons-vue'
+import PlatformMessages from './PlatformMessages.vue'
 import { modelPapers } from './modelPapers'
 import { summarizeUrlModels } from './urlModelSummary.js'
 import { getClientId } from './clientIdentity'

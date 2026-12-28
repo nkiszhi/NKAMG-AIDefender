@@ -16,6 +16,7 @@ from .platform_sessions import COOKIE_NAME, SessionService
 from .platform_admin import AccountSettings, AdminService
 from .platform_ai import LocalAiService, ReportEvidenceService
 from .attack_knowledge import get_attack_knowledge
+from .ai_scope import SCOPE_HINT, question_in_scope
 
 router = APIRouter(prefix="/auth", tags=["邮箱注册"])
 logger = logging.getLogger(__name__)
@@ -45,6 +46,19 @@ class SearchHistoryRequest(BaseModel):
 class CommunityCommentRequest(BaseModel):
     body: str = Field(min_length=1, max_length=5000)
     model_config = {"extra": "forbid"}
+
+
+class AnnouncementRequest(BaseModel):
+    body: str = Field(min_length=1, max_length=2000)
+    model_config = {"extra": "forbid"}
+
+    @field_validator('body')
+    @classmethod
+    def nonempty_body(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError('请填写公告内容')
+        return value
 
 
 class NotificationPreferencesRequest(BaseModel):
@@ -202,6 +216,75 @@ def authorize(request: Request, response: Response,
     response.headers["Cache-Control"] = "no-store"
     require_capability(capability)(request)
     return {"allowed": True, "capability": capability}
+
+
+@router.get('/messages')
+def list_messages(request: Request, response: Response):
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        registration = service()
+        user = SessionService(registration).identity(request.cookies.get(COOKIE_NAME))['user']
+        is_admin = user['role'] == 'admin' and 'admin.users' in user['capabilities']
+        with registration.database.connect() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT m.id,m.audience,m.body,m.created_at,(r.message_id IS NOT NULL) AS is_read "
+                           "FROM platform_messages m LEFT JOIN platform_message_reads r "
+                           "ON r.message_id=m.id AND r.user_id=%s "
+                           "WHERE m.audience='all' OR (m.audience='admin' AND %s) "
+                           "ORDER BY (r.message_id IS NOT NULL),m.id DESC LIMIT 50",
+                           (user['id'], is_admin))
+            messages = cursor.fetchall()
+            cursor.execute("SELECT COUNT(*) AS n FROM platform_messages m LEFT JOIN platform_message_reads r "
+                           "ON r.message_id=m.id AND r.user_id=%s WHERE r.message_id IS NULL "
+                           "AND (m.audience='all' OR (m.audience='admin' AND %s))", (user['id'], is_admin))
+            unread = cursor.fetchone()['n']
+        return {'messages': messages, 'unread': unread}
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception('Could not load platform messages')
+        raise HTTPException(503, '通知暂时无法读取，请稍后重试') from None
+
+
+@router.post('/messages/{message_id}/read')
+def read_message(message_id: int, request: Request, response: Response):
+    check_origin(request)
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        registration = service()
+        user = SessionService(registration).require_csrf(
+            request.cookies.get(COOKIE_NAME), request.headers.get('x-csrf-token'))['user']
+        is_admin = user['role'] == 'admin' and 'admin.users' in user['capabilities']
+        with registration.database.connect() as connection, connection.cursor() as cursor:
+            cursor.execute("INSERT IGNORE INTO platform_message_reads (message_id,user_id) "
+                           "SELECT id,%s FROM platform_messages WHERE id=%s "
+                           "AND (audience='all' OR (audience='admin' AND %s))", (user['id'], message_id, is_admin))
+            connection.commit()
+        return {'ok': True}
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception('Could not mark platform message read')
+        raise HTTPException(503, '通知状态保存失败，请稍后重试') from None
+
+
+@router.post('/messages', status_code=201)
+def publish_message(body: AnnouncementRequest, request: Request, response: Response):
+    check_origin(request)
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        registration = service()
+        user = AdminService(SessionService(registration)).authorize(
+            request.cookies.get(COOKIE_NAME), request.headers.get('x-csrf-token') or '')
+        with registration.database.connect() as connection, connection.cursor() as cursor:
+            cursor.execute("INSERT INTO platform_messages (audience,body,created_by) VALUES ('all',%s,%s)",
+                           (body.body, user['id']))
+            connection.commit()
+        return {'ok': True}
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception('Could not publish platform message')
+        raise HTTPException(503, '公告发布失败，请稍后重试') from None
 
 
 @router.get("/notification-preferences")
@@ -457,6 +540,10 @@ async def ai_chat(body: AiChatRequest, request: Request, response: Response):
         identity = sessions.require_csrf(token, request.headers.get("x-csrf-token"))
         if "ai.chat" not in identity["user"]["capabilities"]:
             raise HTTPException(403, "当前账号没有此项访问权限")
+        if not question_in_scope(body.question, body.history, body.sample_sha256):
+            return {"answer": SCOPE_HINT, "sample_sha256": body.sample_sha256,
+                    "role": identity["user"]["role"], "sources": [], "reports": [],
+                    "generated": False, "scope_restricted": True}
         evidence = {"sources": [], "reports": []}
         if body.sample_sha256:
             if "trace.public" not in identity["user"]["capabilities"]:

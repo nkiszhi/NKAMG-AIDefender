@@ -19,6 +19,15 @@ class DetectionMetricsTests(unittest.TestCase):
         labels = {'恶意': 'Malicious', '安全': 'Benign'}
         return {'sha256': sha, 'detection_mode': 'models', 'exe_result': {'集成结果': {'result': labels.get(label, label)}}}
 
+    def test_recovery_closes_interrupted_queries_without_deleting_history(self):
+        pending = self.store.begin_hash_query('sha256', 'a' * 64)
+        completed = self.store.begin_hash_query('sha256', 'b' * 64)
+        self.store.finish_hash_query(completed, 'miss')
+        self.store.recover()
+        with self.store._connect() as connection:
+            rows = {row['id']: row['outcome'] for row in connection.execute('SELECT id,outcome FROM hash_query_metrics')}
+        self.assertEqual(rows, {pending: 'failed', completed: 'miss'})
+
     def test_upload_results_and_duplicates_survive_report_cleanup_and_restart(self):
         for task_id, label in [('a', '恶意'), ('b', '安全'), ('c', '没有有效判定')]:
             self.store.create(task_id, 'test', Path(self.folder.name) / task_id, 8, 'a' * 64)

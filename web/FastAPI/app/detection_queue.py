@@ -74,6 +74,8 @@ class DetectionTaskStore:
         # Call only after acquiring the process lease, never during import.
         with self._lock, self._connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
+            # The process lease ensures no previous web process still owns these queries.
+            connection.execute("UPDATE hash_query_metrics SET outcome='failed' WHERE outcome='pending'")
             rows = connection.execute("SELECT task_id,request_source FROM detection_tasks WHERE status='running'").fetchall()
             interrupted = 0
             for row in rows:

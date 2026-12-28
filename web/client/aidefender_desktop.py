@@ -32,7 +32,7 @@ class UploadWindow:
         self.result = None
         self.batch_id = None
         self.worker = None
-        self.base = tk.StringVar(value='http://10.134.45.4:9528/api-backend')
+        self.base = tk.StringVar(value='http://82.156.70.96:443/api-backend')
         self.key = tk.StringVar()
         self.mode = tk.StringVar(value='single')
         self.selection = tk.StringVar(value='请选择文件')

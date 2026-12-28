@@ -45,8 +45,10 @@ class RegistrationTests(unittest.TestCase):
                     row = cursor.fetchone()
                     if row:
                         uid = row["id"]
+                        cursor.execute("DELETE FROM platform_message_reads WHERE message_id IN (SELECT id FROM platform_messages WHERE created_by=%s) OR user_id=%s", (uid, uid))
+                        cursor.execute("DELETE FROM platform_messages WHERE created_by=%s", (uid,))
                         cursor.execute("UPDATE platform_bootstrap SET first_admin_user_id=NULL,claimed_at=NULL WHERE first_admin_user_id=%s", (uid,))
-                        for table, field in [("audit_events", "actor_user_id"), ("api_keys", "user_id"), ("user_roles", "user_id")]:
+                        for table, field in [("auth_sessions", "user_id"), ("audit_events", "actor_user_id"), ("api_keys", "user_id"), ("user_roles", "user_id")]:
                             cursor.execute(f"DELETE FROM {table} WHERE {field}=%s", (uid,))
                         cursor.execute("DELETE FROM users WHERE id=%s", (uid,))
                     cursor.execute("DELETE FROM email_registration_challenges WHERE email=%s", (email,))
@@ -78,6 +80,35 @@ class RegistrationTests(unittest.TestCase):
             self.assertTrue(plaintext.startswith(b"aid_"))
             cursor.execute("SELECT password_hash FROM users WHERE id=%s", (result["user_id"],))
             self.assertTrue(PasswordHasher().verify(cursor.fetchone()["password_hash"], "registration-test-password"))
+
+    def test_inbox_registration_visibility_announcement_and_permissions(self):
+        from app.platform_sessions import SessionService
+        admin_email, admin_challenge = self.issue()
+        admin = self.register(admin_email, admin_challenge)
+        self.assertEqual(admin['role'], 'admin')
+        user_email, user_challenge = self.issue()
+        self.register(user_email, user_challenge)
+        sessions = SessionService(self.service)
+        admin_token, admin_identity = sessions.login(admin_email, 'registration-test-password', self.ip)
+        user_token, user_identity = sessions.login(user_email, 'registration-test-password', self.ip)
+        with patch('app.platform_auth.service', return_value=self.service), TestClient(app) as client:
+            client.cookies.set('aidefender_session', admin_token)
+            response = client.get('/auth/messages')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()['unread'], 2)
+            headers = {'X-CSRF-Token': admin_identity['csrf_token']}
+            self.assertEqual(client.post('/auth/messages', headers=headers, json={'body': '公告测试'}).status_code, 201)
+            client.cookies.set('aidefender_session', user_token)
+            messages = client.get('/auth/messages').json()
+            self.assertEqual(len(messages['messages']), 1)
+            self.assertEqual(messages['messages'][0]['body'], '公告测试')
+            user_headers = {'X-CSRF-Token': user_identity['csrf_token']}
+            self.assertEqual(client.post('/auth/messages', headers=user_headers, json={'body': 'forbidden'}).status_code, 403)
+            message_id = messages['messages'][0]['id']
+            self.assertEqual(client.post(f'/auth/messages/{message_id}/read', headers=user_headers).status_code, 200)
+            self.assertEqual(client.get('/auth/messages').json()['unread'], 0)
+            client.cookies.clear()
+            self.assertEqual(client.get('/auth/messages').status_code, 401)
 
     def test_concurrent_first_registration_has_one_admin(self):
         pairs = [self.issue(), self.issue()]

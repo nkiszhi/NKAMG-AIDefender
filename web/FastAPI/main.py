@@ -486,6 +486,9 @@ async def sample_by_sha256(sha256: str, request: Request) -> dict:
     except RuntimeError as error:
         await asyncio.to_thread(task_store.finish_hash_query, query_id, 'failed')
         raise HTTPException(status_code=503, detail="样本库暂不可用") from error
+    except BaseException:
+        await asyncio.shield(asyncio.to_thread(task_store.finish_hash_query, query_id, 'failed'))
+        raise
     await asyncio.to_thread(task_store.finish_hash_query, query_id, 'hit' if record else 'miss',
                             record.get('sha256') if record else None,
                             _stored_query_verdict(record) if record else None)
@@ -550,12 +553,15 @@ async def _search_sample_hash(value: str) -> dict:
     if kind != 'sha256' and sample_repository.sha256_only:
         raise HTTPException(status_code=422, detail='当前样本库仅支持SHA256精确查询')
     query_id = await asyncio.to_thread(task_store.begin_hash_query, kind, normalized)
-    cached = await asyncio.to_thread(aidpe_outbox.cached_result, normalized) if kind == 'sha256' else None
     try:
+        cached = await asyncio.to_thread(aidpe_outbox.cached_result, normalized) if kind == 'sha256' else None
         record = None if cached else await asyncio.to_thread(sample_repository.find_by_hash, normalized)
     except RuntimeError as error:
         await asyncio.to_thread(task_store.finish_hash_query, query_id, 'failed')
         raise HTTPException(status_code=503, detail='样本库暂不可用') from error
+    except BaseException:
+        await asyncio.shield(asyncio.to_thread(task_store.finish_hash_query, query_id, 'failed'))
+        raise
     await asyncio.to_thread(task_store.finish_hash_query, query_id, 'hit' if record else 'miss',
                             record.get('sha256') if record else None,
                             _stored_query_verdict(record) if record else None)

@@ -565,6 +565,24 @@ button, input { font: inherit; }
 .portal-topbar-actions { position: relative; display: flex; align-items: center; gap: 5px; }
 .portal-topbar-actions > button { display: grid; place-items: center; min-width: 36px; height: 38px; padding: 0 8px; border: 0; border-radius: 7px; color: #b3c1dc; background: transparent; cursor: pointer; font-size: 17px; }
 .portal-topbar-actions > button:hover { color: #f3f6ff; background: rgba(122, 150, 209, .13); }
+.portal-topbar-actions > .portal-messages-trigger { position: relative; }
+.portal-messages-badge { position: absolute; top: 0; right: 0; min-width: 16px; padding: 2px 3px; border-radius: 9px; color: #fff; background: #c83e52; font-size: 10px; line-height: 12px; }
+.portal-messages { position: absolute; z-index: 25; top: 48px; right: 0; width: min(390px, calc(100vw - 24px)); max-height: calc(100vh - 80px); overflow-y: auto; padding: 16px; border: 1px solid #394964; border-radius: 12px; color: #e9f0ff; background: #19263b; box-shadow: 0 14px 40px #0005; font-size: 13px; }
+.portal-messages header, .portal-messages article > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.portal-messages header strong { font-size: 16px; }
+.portal-messages button { padding: 5px 9px; border: 1px solid #6981a4; border-radius: 6px; color: inherit; background: transparent; cursor: pointer; }
+.portal-messages-list { max-height: 320px; overflow-y: auto; margin-top: 12px; }
+.portal-messages article { padding: 12px; border-top: 1px solid #40506b; }
+.portal-messages article.unread { border-left: 3px solid #78a9ef; }
+.portal-messages article p { overflow-wrap: anywhere; white-space: pre-wrap; line-height: 1.5; }
+.portal-messages time { color: #b7c5dc; font-size: 11px; }
+.portal-messages form { display: grid; gap: 8px; margin-top: 14px; }
+.portal-messages textarea { width: 100%; box-sizing: border-box; padding: 9px; border: 1px solid #6981a4; border-radius: 6px; color: inherit; background: #111c2e; resize: vertical; font: inherit; }
+.page-shell.portal-light .portal-messages { color: #263a57; background: #fff; border-color: #c9d4e3; }
+.page-shell.portal-light .portal-messages article { border-color: #dae3ee; }
+.page-shell.portal-light .portal-messages article.unread { border-left-color: #3973c1; }
+.page-shell.portal-light .portal-messages time { color: #566982; }
+.page-shell.portal-light .portal-messages textarea { color: #263a57; background: #f7f9fc; border-color: #aabbd1; }
 .portal-topbar-actions > .portal-topbar-user { display: inline-flex; gap: 8px; width: auto; margin-left: 3px; padding: 0 4px 0 10px; border-left: 1px solid rgba(112, 135, 183, .34); font-size: 11px; white-space: nowrap; }
 .portal-topbar-user span { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; color: #f3f6ff; background: #536da9; }
 .portal-sidebar { position: fixed; z-index: 16; top: 68px; bottom: 0; left: 0; display: flex; width: 66px; flex-direction: column; overflow: hidden; padding: 14px 8px 12px; border-right: 1px solid rgba(110, 130, 171, .2); background: #11192a; transition: width .19s ease, box-shadow .19s ease; }
@@ -1689,6 +1707,13 @@ body:has(.page-shell.portal-light) { color-scheme: light; color: #23314b; backgr
 .page-shell.portal-light .portal-demo-disclaimer { color: #3e4e69; }
 .page-shell.portal-light .portal-query-result,
 .page-shell.portal-light .portal-trace-hit { border-color: #dce3ef; background: #fff; }
+.page-shell.portal-light .portal-trace-hit strong { color: #1f304a; }
+.page-shell.portal-light .portal-trace-hit span { color: #4a5c77; }
+.page-shell.portal-light .portal-trace-hit code { color: #334b6d; }
+.page-shell.portal-light .portal-trace-hit .portal-trace-hit-vt { color: #a63849; }
+.page-shell.portal-light .portal-community-hit-link { color: #244c80; background: #edf3fb; border-color: #b8cbe4; }
+.page-shell.portal-light .portal-community-hit-link:hover,
+.page-shell.portal-light .portal-community-hit-link:focus-visible { color: #17375e; background: #dceafa; border-color: #789bc5; }
 .page-shell.portal-light .portal-query-result h2,
 .page-shell.portal-light .portal-query-result-heading h2 { color: #253650; }
 .page-shell.portal-light .portal-query-value { border-color: #e0e6ef; background: #f5f7fb; }

@@ -136,7 +136,7 @@ class AiChatRouteTests(unittest.TestCase):
 
     def test_context_overflow_returns_actionable_notice(self):
         LocalAiService.answer.side_effect = ValueError("当前问题超过本地模型上下文，请新建对话或缩短问题。")
-        response = self.client.post("/auth/ai/chat", json={"question": "问题"})
+        response = self.client.post("/auth/ai/chat", json={"question": "什么是勒索软件？"})
         self.assertEqual(response.status_code, 422)
         self.assertIn("上下文", response.json()["detail"])
 

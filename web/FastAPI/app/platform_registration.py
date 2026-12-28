@@ -144,5 +144,7 @@ class RegistrationService:
                 cursor.execute("INSERT INTO audit_events (actor_user_id,action,target_type,target_id,request_id,sanitized_details) "
                                "VALUES (%s,'account.register','user',%s,%s,%s)",
                                (user_id, str(user_id), secrets.token_hex(16), json.dumps({"role": role})))
+                cursor.execute("INSERT INTO platform_messages (audience,body,created_by) VALUES ('admin',%s,%s)",
+                               (f"新用户注册：{display_name}（{original}）", user_id))
             connection.commit()
         return {"user_id": user_id, "display_name": display_name, "role": role, "key_created": True}
