@@ -789,7 +789,9 @@
       </template>
     </section>
 
-    <ApiReference v-if="activePortalPage === 'api-docs'" />
+    <ApiReference v-if="activePortalPage === 'api-docs'"
+      :usage="portalApiUsage" :usage-loading="portalApiUsageBusy" :usage-error="portalApiUsageError"
+      @refresh-usage="loadPortalApiUsage" />
 
     <div v-if="portalAuthMode" class="portal-modal-backdrop">
       <section class="portal-auth-modal" role="dialog" aria-modal="true" :aria-labelledby="'portal-auth-title'">
@@ -2266,8 +2268,8 @@ watch([activePortalPage, portalSession, portalAnalysisVisible], ([page, session,
   if (page === 'admin' && session) void loadPortalAdmin()
   if (page === 'api-keys' && session) {
     void loadPortalOwnKey()
-    void loadPortalApiUsage()
   }
+  if (['api-keys', 'api-docs'].includes(page) && session) void loadPortalApiUsage()
   resetTaskLists()
   if (session && (page === 'tasks' || (page === 'home' && !analysisVisible))) {
     void loadPortalTasks()
